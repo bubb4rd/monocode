@@ -1437,6 +1437,7 @@ pub(crate) struct PickerMono {
     pub name: String,
     pub mascot: String,
     pub color: u32,
+    pub logo: Option<String>,
 }
 
 /// ProjectPickerPopover: a search field over the projects, the current one
@@ -1642,7 +1643,8 @@ impl Render for ProjectPicker {
                                     .text_color(content(1.))
                                     .into_any_element()
                             } else {
-                                crate::monos::avatar::avatar(
+                                crate::monos::avatar::portrait(
+                                    mono.logo.as_deref(),
                                     &mono.mascot,
                                     mono.color,
                                     "idle",

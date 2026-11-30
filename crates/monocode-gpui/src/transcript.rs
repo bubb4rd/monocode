@@ -687,6 +687,8 @@ pub(crate) struct TranscriptView {
     mono_groups: std::cell::RefCell<HashMap<usize, usize>>,
     /// The Mono's mascot, colour and name, which sign its turns.
     mono_look: Option<(String, u32, SharedString)>,
+    /// The photo that signs them in the mascot's place.
+    mono_logo: Option<String>,
     /// The turn whose actions show, and since when, as `.turn-actions-hover`.
     hovered_turn: Option<(usize, Instant)>,
     /// The prompt message whose copy action shows.
@@ -820,6 +822,9 @@ impl TranscriptView {
         view.document = true;
         view.patch(0, rows, cx);
         view
+    }
+    pub(crate) fn mono_photo(&mut self, logo: Option<String>) {
+        self.mono_logo = logo;
     }
     /// AgentTranscript with `agentMascot`, `bottomAligned` and `inlineWork`.
     pub(crate) fn mono_mode(&mut self, mascot: &str, color: u32, name: &str) {
@@ -1248,7 +1253,14 @@ impl TranscriptView {
                 crate::tab_tile::mark_tile(
                     &crate::tab_tile::ACTIVITY_TILE,
                     crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., true),
+                    crate::monos::avatar::portrait(
+                        self.mono_logo.as_deref(),
+                        &mascot,
+                        color,
+                        "idle",
+                        14.,
+                        true,
+                    ),
                 )
                 .flex_shrink_0(),
             )
@@ -2486,6 +2498,7 @@ impl TranscriptView {
             mono: false,
             mono_groups: Default::default(),
             mono_look: None,
+            mono_logo: None,
             hovered_turn: None,
             hovered_prompt: None,
             hovered_prompt_actions: None,

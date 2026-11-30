@@ -563,8 +563,8 @@ enum PaneMark {
     File(Option<String>),
     /// A pull request (`false`) or issue (`true`) tab.
     PullRequest(bool),
-    /// A Mono's mascot and colour.
-    Mono(String, u32),
+    /// A Mono's photo, mascot and colour.
+    Mono(Option<String>, String, u32),
     /// A terminal pulled out of its dock.
     Terminal,
 }
@@ -5656,6 +5656,7 @@ impl Shell {
                                 name: mono.label(),
                                 mascot: mono.mascot.clone(),
                                 color: mono.color,
+                                logo: mono.logo.clone(),
                             })
                             .collect();
                         (monos, manager.active.clone())
@@ -7418,10 +7419,15 @@ impl Shell {
             .text_color(ink)
             .into_any_element(),
             PaneMark::Terminal => icon("terminal", 14.).text_color(ink).into_any_element(),
-            PaneMark::Mono(mascot, color) => div()
+            PaneMark::Mono(logo, mascot, color) => div()
                 .opacity(if active { 1. } else { 0.55 })
-                .child(crate::monos::avatar::avatar(
-                    mascot, *color, "idle", 14., true,
+                .child(crate::monos::avatar::portrait(
+                    logo.as_deref(),
+                    mascot,
+                    *color,
+                    "idle",
+                    14.,
+                    true,
                 ))
                 .into_any_element(),
         };

@@ -162,6 +162,25 @@ fn delivery_receipt_is_saved_with_the_user_message() {
 }
 
 #[test]
+fn photos_are_optional_in_saved_monos() {
+    let mut mono: Mono = serde_json::from_str(r#"{"id":"old","mascot":"cat"}"#).unwrap();
+    assert_eq!(mono.logo, None);
+    let saved = serde_json::to_value(&mono).unwrap();
+    assert!(saved.get("logo").is_none());
+
+    mono.logo = Some("/photos/mono.png".into());
+    mono.normalize();
+    let saved = serde_json::to_string(&mono).unwrap();
+    let mut mono: Mono = serde_json::from_str(&saved).unwrap();
+    assert_eq!(mono.logo.as_deref(), Some("/photos/mono.png"));
+    assert_eq!(mono.mascot, "cat", "the mascot stays to fall back to");
+
+    mono.logo = Some("  ".into());
+    mono.normalize();
+    assert_eq!(mono.logo, None);
+}
+
+#[test]
 fn context_shows_how_to_delegate_without_running_help() {
     let mono = Mono {
         projects: vec!["/repo".into()],

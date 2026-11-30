@@ -149,6 +149,7 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
                 name: "Big Boss".into(),
                 mascot: "ghost".into(),
                 color: 0xee99bb,
+                logo: None,
                 projects: vec!["monocode".into(), "mono-web".into()],
                 show: false,
                 folders: false,

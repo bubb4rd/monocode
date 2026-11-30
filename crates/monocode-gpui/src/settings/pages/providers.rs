@@ -26,10 +26,14 @@ impl SettingsView {
             (
                 format!("mono:{}", mono.id),
                 SharedString::from(mono.name.clone()),
-                Some(
-                    crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 14., true)
-                        .into_any_element(),
-                ),
+                Some(crate::monos::avatar::portrait(
+                    mono.logo.as_deref(),
+                    &mono.mascot,
+                    mono.color,
+                    "idle",
+                    14.,
+                    true,
+                )),
             )
         }));
         let account_scope_value = if account_scope_options

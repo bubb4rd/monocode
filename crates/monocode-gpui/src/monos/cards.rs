@@ -706,7 +706,14 @@ fn mono_proposal(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(avatar::avatar(&mascot, color, "idle", 22., true)),
+                    .child(avatar::portrait(
+                        value["logo"].as_str(),
+                        &mascot,
+                        color,
+                        "idle",
+                        22.,
+                        true,
+                    )),
             )
             .child(
                 div()
@@ -2037,6 +2044,10 @@ impl Monos {
                     value["status"] = json!("dismissed");
                 }
             } else if value["type"] == "mono" {
+                // Only a Mono on the roster has a photo.
+                if let Some(obj) = value.as_object_mut() {
+                    obj.remove("logo");
+                }
                 match mono.card_outcomes.get(&id) {
                     Some(CardOutcome::Created {
                         mono_id: created_id,
@@ -2047,6 +2058,9 @@ impl Monos {
                             value["name"] = json!(created.label());
                             value["mascot"] = json!(created.mascot);
                             value["color"] = json!(created.color);
+                            if let Some(logo) = &created.logo {
+                                value["logo"] = json!(logo);
+                            }
                         } else {
                             value["status"] = json!("removed");
                         }

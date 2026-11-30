@@ -2498,6 +2498,197 @@ fn sidebar_right_click_opens_mono_menu_outside_the_mono_and_edits_its_look(
     assert!(visual.debug_bounds("mono-mascot-0").is_none());
 }
 
+/// Opens the Mono's menu, with photos kept in the test's own folder.
+fn open_look(s: &Setup, visual: &mut gpui::VisualTestContext) {
+    s.window
+        .update(visual, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                m.photos = PathBuf::from(&s.project).join("mono-images");
+                let at = gpui::point(px(40.), px(80.));
+                m.open_options(&s.id, Some(at), window, cx);
+            })
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+}
+fn click(selector: &'static str, visual: &mut gpui::VisualTestContext) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not shown"));
+    visual.simulate_click(bounds.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+}
+
+#[gpui::test]
+fn a_chosen_photo_outlives_its_menu_and_later_look_changes(cx: &mut TestAppContext) {
+    cx.update(input::bind);
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let source = PathBuf::from(&s.project).join("me.png");
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([90, 120, 200, 255]))
+        .save(&source)
+        .unwrap();
+    let photo = |visual: &mut gpui::VisualTestContext| {
+        s.manager
+            .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().logo.clone())
+    };
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    open_look(&s, visual);
+    assert!(visual.debug_bounds("remove-mono-photo").is_none());
+    click("choose-mono-photo", visual);
+    assert!(visual.did_prompt_for_paths());
+    // The picker leaves the window usable, so its menu can close, and another
+    // open with the look from before the photo.
+    s.manager.update(visual, |m, cx| {
+        m.menu = None;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    open_look(&s, visual);
+    visual.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![source.clone()])
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let logo = photo(visual).expect("the photo is kept without its first menu");
+    assert!(std::path::Path::new(&logo).starts_with(&s.project));
+    std::fs::remove_file(&source).unwrap();
+    assert!(
+        std::path::Path::new(&logo).is_file(),
+        "it is the app's copy"
+    );
+    assert!(visual.debug_bounds("remove-mono-photo").is_some());
+
+    click("mono-color-4", visual);
+    click("mono-mascot-3", visual);
+    assert_eq!(photo(visual).as_ref(), Some(&logo));
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let saved = saved.get(&s.id).unwrap();
+    assert_eq!(saved.logo.as_ref(), Some(&logo));
+    assert_eq!(saved.mascot, "cat");
+
+    click("remove-mono-photo", visual);
+    assert_eq!(photo(visual), None);
+    assert!(visual.debug_bounds("remove-mono-photo").is_none());
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert_eq!(saved.get(&s.id).unwrap().logo, None);
+}
+
+#[gpui::test]
+fn cancelled_and_unreadable_photos_keep_the_current_one(cx: &mut TestAppContext) {
+    cx.update(input::bind);
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    s.manager.update(cx, |m, _| {
+        m.roster.get_mut(&s.id).unwrap().logo = Some("/photos/current.png".into());
+    });
+    let bad = PathBuf::from(&s.project).join("notes.png");
+    std::fs::write(&bad, "not an image").unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    open_look(&s, visual);
+    for (answer, fails) in [(None, false), (Some(vec![bad]), true)] {
+        click("choose-mono-photo", visual);
+        // A second click waits for the first picker.
+        click("choose-mono-photo", visual);
+        visual.simulate_path_prompt_response(|_| answer);
+        visual.run_until_parked();
+        assert!(!visual.did_prompt_for_paths());
+        visual.refresh().unwrap();
+        s.manager.read_with(visual, |m, _| {
+            assert_eq!(
+                m.roster.get(&s.id).unwrap().logo.as_deref(),
+                Some("/photos/current.png")
+            );
+            assert!(m.choosing_photos.is_empty(), "another can be chosen");
+            assert_eq!(m.error.is_some(), fails);
+        });
+    }
+}
+
+struct Portrait {
+    mono: Mono,
+    status: &'static str,
+}
+impl gpui::Render for Portrait {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p_4()
+            .child(avatar::mono_avatar(&self.mono, self.status, 16., true))
+    }
+}
+
+#[gpui::test]
+fn photos_show_status_and_fall_back_to_the_mascot(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::image_memory::init(cx);
+    });
+    let dir = std::env::temp_dir().join(format!("native-photos-{}", mono::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo = dir.join("photo.png");
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([90, 120, 200, 255]))
+        .save(&photo)
+        .unwrap();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|_| Portrait {
+                mono: Mono::default(),
+                status: "needs-you",
+            })
+        })
+        .unwrap()
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let mut show = |logo: Option<PathBuf>, status| {
+        window
+            .update(visual, |view, _, cx| {
+                view.mono.logo = logo.map(|path| path.to_string_lossy().into_owned());
+                view.status = status;
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        [
+            "mono-photo",
+            "mono-photo-fallback",
+            "mono-photo-working",
+            "mono-photo-needs-you",
+        ]
+        .map(|selector| visual.debug_bounds(selector))
+    };
+    // The mascot shows its own status.
+    assert_eq!(show(None, "needs-you"), [None; 4]);
+
+    let [shown, fallback, working, needs_you] = show(Some(photo.clone()), "idle");
+    let shown = shown.unwrap();
+    // A wide photo is cropped to the mascot's square.
+    assert_eq!(shown.size, gpui::size(px(16.), px(16.)));
+    assert_eq!([fallback, working, needs_you], [None; 3]);
+
+    let [_, fallback, working, needs_you] = show(Some(photo.clone()), "working");
+    let dot = working.unwrap();
+    assert_eq!([fallback, needs_you], [None; 2]);
+    assert_eq!(dot.size, gpui::size(px(6.), px(6.)));
+    assert_eq!(dot.right(), shown.right() + px(2.));
+    assert_eq!(dot.top(), shown.top() - px(2.));
+
+    let [_, _, working, needs_you] = show(Some(photo), "needs-you");
+    assert!(working.is_none() && needs_you.is_some());
+
+    let [missing, fallback, _, needs_you] = show(Some(dir.join("gone.png")), "needs-you");
+    assert_eq!(missing, Some(shown));
+    assert_eq!(fallback.unwrap().size, shown.size);
+    assert!(
+        needs_you.is_some(),
+        "a missing photo still shows the status"
+    );
+}
+
 #[gpui::test]
 fn habits_and_documents_search_like_sessions(cx: &mut TestAppContext) {
     let s = setup(cx);

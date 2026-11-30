@@ -1,7 +1,7 @@
 //! FloatingMonoChat.tsx: the menu bar's chat panel. It floats over other
 //! apps without activating MonoCode, and its rail moves between Monos without
 //! touching the workspace window's selection.
-use super::*;
+use super::{avatar::status_fill, *};
 use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
 /// A 384pt conversation plus the 56pt Mono rail beside it.
 const WIDTH: f32 = 440.;
@@ -44,15 +44,6 @@ fn status_label(state: &str) -> &'static str {
         "working" => "Working",
         "needs-you" => "Needs you",
         _ => "Idle",
-    }
-}
-/// MonoStatusDot and MonoStatus's dot: accent when it needs you, the Mono's
-/// color while it works, grey at rest.
-fn status_fill(state: &str, color: u32) -> gpui::Hsla {
-    match state {
-        "working" => rgb(color).into(),
-        "needs-you" => accent_color(),
-        _ => content(0.3),
     }
 }
 impl Floating {
@@ -155,7 +146,7 @@ impl Floating {
                             .cursor_pointer()
                             .when(!selected, |d| d.opacity(0.4).hover(|s| s.opacity(1.)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(avatar::avatar(&mono.mascot, mono.color, "idle", 28., true))
+                            .child(avatar::mono_avatar(&mono, "idle", 28., true))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.selected != id {
                                     this.select(id.clone(), window, cx);
@@ -229,13 +220,7 @@ impl Floating {
             .border_b_1()
             .border_color(content(0.08))
             .on_mouse_down(MouseButton::Left, |_, window, _| drag(window))
-            .child(avatar::avatar(
-                &mono.mascot,
-                mono.color,
-                state,
-                28.,
-                state == "idle",
-            ))
+            .child(avatar::mono_avatar(mono, state, 28., state == "idle"))
             .child(
                 div()
                     .flex_1()
@@ -381,13 +366,7 @@ impl gpui::Render for Floating {
                                         .justify_center()
                                         .gap_4()
                                         .when_some(mono, |d, mono| {
-                                            d.child(avatar::avatar(
-                                                &mono.mascot,
-                                                mono.color,
-                                                "idle",
-                                                48.,
-                                                true,
-                                            ))
+                                            d.child(avatar::mono_avatar(&mono, "idle", 48., true))
                                         })
                                         .child(
                                             div()
@@ -445,7 +424,7 @@ impl Monos {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(avatar::avatar(&mono.mascot, mono.color, "idle", 48., true))
+            .child(avatar::mono_avatar(mono, "idle", 48., true))
             .child(
                 div()
                     .text_size(px(13.))

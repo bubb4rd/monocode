@@ -303,6 +303,7 @@ mod tests {
             .unwrap();
         roster.get_mut("existing").unwrap().name = "Native rename".into();
         roster.get_mut("existing").unwrap().seen_rows = 42;
+        roster.get_mut("existing").unwrap().logo = Some("/photos/mono.png".into());
         roster.get_mut("existing").unwrap().created_from_card = Some("card-1".into());
         roster
             .get_mut("existing")
@@ -321,6 +322,8 @@ mod tests {
         assert_eq!(mono.mascot, "rocket");
         assert_eq!(mono.session_id, Some(51));
         assert_eq!(mono.seen_rows, 42);
+        // The desktop roster has no photos, so it can't clear this one.
+        assert_eq!(mono.logo.as_deref(), Some("/photos/mono.png"));
         assert_eq!(mono.created_from_card.as_deref(), Some("card-1"));
         assert_eq!(
             mono.card_outcomes.get("card-offer"),
