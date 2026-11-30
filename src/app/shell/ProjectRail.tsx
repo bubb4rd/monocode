@@ -561,6 +561,7 @@ export function ProjectRail({
             groupLabels={groupLabels}
             groupColors={groupColors}
             groupCustomColors={groupCustomColors}
+            groupLogos={groupLogos}
             groupMascots={groupMascots}
           />
           <SidebarUpdateFooter
