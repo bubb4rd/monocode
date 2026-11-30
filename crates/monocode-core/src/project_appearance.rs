@@ -1,5 +1,8 @@
 //! Project appearance and the image treatments from React's background worker.
-use image::{imageops, ImageReader, RgbaImage};
+use image::{
+    imageops, metadata::Orientation, DynamicImage, ImageDecoder, ImageReader, ImageResult,
+    RgbaImage,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -246,9 +249,8 @@ pub fn read_image(path: &Path) -> Result<RgbaImage, String> {
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
+    reader.limits(limits.clone());
+    let image = decode_upright(reader, limits)
         .map_err(|_| "Choose a PNG, JPEG, GIF, WebP, or BMP image.".to_owned())?;
     Ok(if image.width() > 2048 || image.height() > 2048 {
         image.thumbnail(2048, 2048)
@@ -256,6 +258,22 @@ pub fn read_image(path: &Path) -> Result<RgbaImage, String> {
         image
     }
     .into_rgba8())
+}
+
+/// `ImageReader::decode`, turned as its EXIF orientation says: phones save
+/// portrait photos sideways. Saved copies are PNGs without that tag.
+fn decode_upright(
+    reader: ImageReader<Cursor<Vec<u8>>>,
+    mut limits: image::Limits,
+) -> ImageResult<DynamicImage> {
+    let mut decoder = reader.into_decoder()?;
+    // `into_decoder` leaves out `decode`'s check on the output buffer.
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 /// Own a validated copy, so moving or deleting the original does not break it.
@@ -267,7 +285,10 @@ pub fn import_image(
 ) -> Result<String, String> {
     let image = read_image(source)?;
     let image = if logo && (image.width() > 256 || image.height() > 256) {
-        imageops::thumbnail(&image, 256, 256)
+        // `imageops::thumbnail` would stretch it to a square.
+        DynamicImage::ImageRgba8(image)
+            .thumbnail(256, 256)
+            .into_rgba8()
     } else {
         image
     };
@@ -694,6 +715,49 @@ mod tests {
         let bad = directory.path().join("bad.png");
         std::fs::write(&bad, b"not an image").unwrap();
         assert!(import_image(&bad, &directory.path().join("assets"), "/project", false).is_err());
+    }
+    #[test]
+    fn imported_logos_shrink_without_stretching() {
+        let directory = tempfile::tempdir().unwrap();
+        let assets = directory.path().join("assets");
+        for (size, expected) in [
+            ((1024, 512), (256, 128)),
+            ((300, 600), (128, 256)),
+            ((120, 60), (120, 60)),
+        ] {
+            let source = directory.path().join("photo.png");
+            RgbaImage::from_pixel(size.0, size.1, image::Rgba([100, 180, 90, 255]))
+                .save(&source)
+                .unwrap();
+            let logo = import_image(&source, &assets, "mono", true).unwrap();
+            assert_eq!(read_image(Path::new(&logo)).unwrap().dimensions(), expected);
+        }
+    }
+    #[test]
+    fn photos_are_imported_upright() {
+        use image::{codecs::jpeg::JpegEncoder, ImageEncoder};
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("phone.jpg");
+        // A little-endian TIFF header and one entry: orientation 6, which
+        // displays the stored pixels turned a quarter clockwise.
+        let exif = [
+            0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0,
+            0,
+        ];
+        let stored = image::RgbImage::from_fn(64, 32, |x, _| {
+            image::Rgb(if x < 32 { [250, 0, 0] } else { [0, 0, 250] })
+        });
+        let mut encoder = JpegEncoder::new(std::fs::File::create(&source).unwrap());
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder.encode_image(&stored).unwrap();
+        let logo = import_image(&source, &directory.path().join("assets"), "mono", true).unwrap();
+        let upright = read_image(Path::new(&logo)).unwrap();
+        assert_eq!(upright.dimensions(), (32, 64));
+        assert!(
+            upright.get_pixel(16, 8)[0] > 200,
+            "the stored left is on top"
+        );
+        assert!(upright.get_pixel(16, 56)[2] > 200);
     }
     #[test]
     fn background_framing_normalizes_and_defaults_for_legacy_json() {

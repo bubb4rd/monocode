@@ -83,6 +83,10 @@ pub(crate) struct Monos {
     owner: WeakEntity<Shell>,
     store: Database,
     root: PathBuf,
+    /// Where imported photos are kept.
+    photos: PathBuf,
+    /// Monos whose photo is being chosen or saved.
+    choosing_photos: HashSet<String>,
     prefs: crate::settings::Preferences,
     pub(crate) roster: Roster,
     pub(crate) active: Option<String>,
@@ -338,6 +342,8 @@ impl Monos {
             owner,
             store,
             root,
+            photos: crate::data_dir().join("mono-images"),
+            choosing_photos: HashSet::new(),
             prefs,
             roster,
             active: None,
@@ -541,13 +547,7 @@ impl Monos {
             .flex()
             .items_center()
             .gap_2()
-            .child(avatar::avatar(
-                &mono.mascot,
-                mono.color,
-                state,
-                16.,
-                state == "idle",
-            ))
+            .child(avatar::mono_avatar(mono, state, 16., state == "idle"))
             .child(
                 div()
                     .debug_selector(|| "original-mono-name".into())
@@ -1416,7 +1416,17 @@ impl Monos {
                     .when(!compact, |d| {
                         d.group_hover("mono-rail-row", |s| s.invisible())
                     })
-                    .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
+                    .child(avatar::mono_avatar(
+                        &mono,
+                        // The original rail has its own dot, where a photo's goes.
+                        if original && mono.logo.is_some() {
+                            "idle"
+                        } else {
+                            state
+                        },
+                        16.,
+                        true,
+                    ))
                     .when(original, |d| {
                         d.child(
                             div()
@@ -2012,7 +2022,7 @@ impl Monos {
                         .child(crate::tab_tile::mark_tile(
                             &crate::tab_tile::TAB_TILE,
                             crate::tab_tile::Face::Neutral,
-                            avatar::avatar(&mono.mascot, mono.color, "idle", 14., true),
+                            avatar::mono_avatar(mono, "idle", 14., true),
                         ))
                         .child(
                             div()

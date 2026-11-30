@@ -98,6 +98,7 @@ impl Shell {
                             name: m.label(),
                             mascot: m.mascot.clone(),
                             color: m.color,
+                            logo: m.logo.clone(),
                             projects: m.projects.iter().map(|p| self.project_label(p)).collect(),
                             show: m.show_started_sessions_in_sidebar,
                             folders: m.use_sidebar_folders,

@@ -95,6 +95,7 @@ pub(crate) struct MonoSetting {
     pub name: String,
     pub mascot: String,
     pub color: u32,
+    pub logo: Option<String>,
     pub projects: Vec<String>,
     pub show: bool,
     pub folders: bool,

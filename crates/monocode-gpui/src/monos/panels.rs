@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{AnyView, Div, FontWeight, Stateful};
 use monocode_core::mono::heartbeat;
-use monocode_core::project_appearance::{MASCOTS, ProjectAppearance};
+use monocode_core::project_appearance::{MASCOTS, ProjectAppearance, import_image};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum OverviewTab {
     Overview,
@@ -476,12 +476,14 @@ pub(super) fn empty(message: &str) -> AnyElement {
         .child(message.to_string())
         .into_any_element()
 }
+/// The name, mascot and color. The photo goes through [`Monos::choose_photo`].
 struct LookChanged {
     mono: Mono,
 }
 /// Enter in the name field: MonoMenu commits the name and closes.
 struct LookSubmitted;
 struct LookEditor {
+    owner: WeakEntity<Monos>,
     mono: Mono,
     name: Entity<Input>,
     color: Entity<Input>,
@@ -494,7 +496,7 @@ struct LookEditor {
 impl EventEmitter<LookChanged> for LookEditor {}
 impl EventEmitter<LookSubmitted> for LookEditor {}
 impl LookEditor {
-    fn new(mono: Mono, cx: &mut Context<Self>) -> Self {
+    fn new(owner: Entity<Monos>, mono: Mono, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             let mut f = Input::field("Mono name", mono.label(), content(0.45), cx);
             f.set_text(mono.name.clone(), cx);
@@ -507,6 +509,7 @@ impl LookEditor {
         });
         let custom = cx.new(|cx| super::color_picker::ColorPicker::new(mono.color, cx));
         let events = vec![
+            cx.observe(&owner, |_, _, cx| cx.notify()),
             cx.subscribe(
                 &custom,
                 |this, _, event: &super::color_picker::Picked, cx| {
@@ -545,6 +548,7 @@ impl LookEditor {
             }),
         ];
         Self {
+            owner: owner.downgrade(),
             mono,
             name,
             color,
@@ -603,6 +607,7 @@ impl gpui::Render for LookEditor {
                     .text_size(px(13.))
                     .child(self.name.clone()),
             )
+            .child(div().mb_2().child(self.photo_row(cx)))
             .child(
                 div()
                     .mb_2()
@@ -740,6 +745,110 @@ impl gpui::Render for LookEditor {
     }
 }
 impl LookEditor {
+    /// AppearanceControls' logo row, for the Mono's photo.
+    fn photo_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Read live: a photo can arrive after this editor opened.
+        let (logo, choosing) = self
+            .owner
+            .read_with(cx, |owner, _| {
+                let mono = owner.roster.get(&self.mono.id);
+                (
+                    mono.and_then(|mono| mono.logo.clone()),
+                    owner.choosing_photos.contains(&self.mono.id),
+                )
+            })
+            .unwrap_or_default();
+        let label = if logo.is_some() {
+            "Change photo"
+        } else {
+            "Choose photo"
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(2.))
+            .child(
+                div()
+                    .id("choose-mono-photo")
+                    .debug_selector(|| "choose-mono-photo".into())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded_lg()
+                    .group("choose-mono-photo")
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(content(0.1))
+                            .bg(content(0.05))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .group_hover("choose-mono-photo", |s| s.bg(content(0.1)))
+                            .child(match &logo {
+                                Some(logo) => avatar::portrait(
+                                    Some(logo),
+                                    &self.mono.mascot,
+                                    self.mono.color,
+                                    "idle",
+                                    24.,
+                                    true,
+                                ),
+                                None => icon("image-add", 16.)
+                                    .text_color(content(0.7))
+                                    .into_any_element(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .line_height(px(16.5))
+                            .text_color(content(0.5))
+                            .child(label)
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(content(0.7))
+                                    .child(if choosing {
+                                        "Saving image…"
+                                    } else {
+                                        "Shown instead of the mascot"
+                                    }),
+                            ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let id = this.mono.id.clone();
+                        let _ = this
+                            .owner
+                            .update(cx, |owner, cx| owner.choose_photo(&id, cx));
+                    })),
+            )
+            .when(logo.is_some(), |d| {
+                d.child(
+                    icon_button("remove-mono-photo", "Remove photo", "trash")
+                        .debug_selector(|| "remove-mono-photo".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let id = this.mono.id.clone();
+                            let _ = this
+                                .owner
+                                .update(cx, |owner, cx| owner.set_photo(&id, None, cx));
+                        })),
+                )
+            })
+            .into_any_element()
+    }
     fn settings_controls(&self, cx: &mut Context<Self>) -> AnyElement {
         const COLOR_NAMES: [&str; 9] = [
             "Blue", "Coral", "Yellow", "Green", "Pink", "Purple", "Teal", "Orange", "Indigo",
@@ -748,13 +857,15 @@ impl LookEditor {
             .id("mono-settings-look-picker")
             .debug_selector(|| "mono-settings-look-picker".into())
             .role(Role::Dialog)
-            .aria_label("Mascot and color")
+            .aria_label("Photo, mascot and color")
             .track_focus(&self.focus)
             .p_3()
             .w_full()
             .flex()
             .flex_col()
             .gap_3()
+            .child(self.photo_row(cx))
+            .child(div().h(px(1.)).bg(content(0.1)))
             .child(
                 div()
                     .id("mono-mascot-options")
@@ -914,12 +1025,63 @@ impl LookEditor {
     }
 }
 impl Monos {
+    /// Picks and imports a photo. This belongs to the manager, not the look
+    /// editor: the system's picker leaves the window usable, and a click there
+    /// closes the menu holding the editor before a photo is chosen.
+    fn choose_photo(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.choosing_photos.insert(id.into()) {
+            return;
+        }
+        cx.notify();
+        let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose photo".into()),
+        });
+        let id = id.to_string();
+        let directory = self.photos.clone();
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    let source = paths[0].clone();
+                    let mono = id.clone();
+                    cx.background_executor()
+                        .spawn(
+                            async move { import_image(&source, &directory, &mono, true).map(Some) },
+                        )
+                        .await
+                }
+                Ok(Ok(_)) => Ok(None),
+                _ => Err("Could not open the image picker.".into()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.choosing_photos.remove(&id);
+                match result {
+                    Ok(Some(path)) => this.set_photo(&id, Some(path), cx),
+                    Ok(None) => {}
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn set_photo(&mut self, id: &str, logo: Option<String>, cx: &mut Context<Self>) {
+        let Some(mono) = self.roster.get_mut(id) else {
+            return;
+        };
+        mono.logo = logo;
+        self.configure_chat(id, cx);
+        self.save(cx);
+    }
     fn open_settings_look(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
+        let owner = cx.entity();
         let editor = cx.new(|cx| {
-            let mut editor = LookEditor::new(mono, cx);
+            let mut editor = LookEditor::new(owner, mono, cx);
             editor.settings = true;
             editor
         });
@@ -934,7 +1096,7 @@ impl Monos {
         });
         let menu = cx.new(|cx| {
             Menu::new(
-                "Mascot and color",
+                "Photo, mascot and color",
                 vec![MenuItem::Custom(editor.into(), focus)],
                 window,
                 cx,
@@ -1965,11 +2127,11 @@ impl Monos {
             .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("General"))
             .child(div().flex().flex_col().items_center().pt_4().pb_6()
                 .child(div().id("mono-look").debug_selector(||"mono-look".into()).role(Role::Button)
-                    .aria_label("Change mascot and color").relative().size(px(80.)).flex_shrink_0()
+                    .aria_label("Change photo, mascot and color").relative().size(px(80.)).flex_shrink_0()
                     .flex().items_center().justify_center().rounded_2xl().border_1().border_color(content(0.04))
                     .bg(content(0.04)).hover(|s|s.bg(content(0.08)))
                     .child(self.settings_anchor.probe())
-                    .child(avatar::avatar(&mono.mascot, mono.color, "idle", 48., false))
+                    .child(avatar::mono_avatar(mono, "idle", 48., false))
                     .on_click(cx.listener(move |this, _, w, cx|this.open_settings_look(&look,w,cx))))
                 .child(div().id("mono-name-field").debug_selector(||"mono-name-field".into()).mt_3().h(px(32.)).w(px(256.)).max_w_full().px_2().py_1p5()
                     .rounded_md().font_weight(FontWeight::MEDIUM).hover(|s|s.bg(content(0.05))).child(name)))
@@ -2187,7 +2349,8 @@ impl Monos {
             return;
         };
         let pinned = mono.pinned;
-        let editor = cx.new(|cx| LookEditor::new(mono, cx));
+        let owner = cx.entity();
+        let editor = cx.new(|cx| LookEditor::new(owner, mono, cx));
         let focus = editor.read(cx).name.focus_handle(cx);
         let changed = cx.subscribe(&editor, |this, _, event: &LookChanged, cx| {
             if let Some(mono) = this.roster.get_mut(&event.mono.id) {

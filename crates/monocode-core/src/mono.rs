@@ -46,6 +46,9 @@ pub struct Mono {
     pub name: String,
     pub mascot: String,
     pub color: u32,
+    /// An imported photo shown in place of the mascot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     pub projects: Vec<String>,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,
@@ -144,6 +147,7 @@ impl Default for Mono {
             name: String::new(),
             mascot: MASCOTS[0].into(),
             color: COLORS_MONO[0],
+            logo: None,
             projects: Vec::new(),
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
@@ -229,6 +233,7 @@ impl Mono {
         if self.color > 0xffffff {
             self.color = COLORS_MONO[0];
         }
+        self.logo = self.logo.take().filter(|path| !path.trim().is_empty());
         let mut seen = HashSet::new();
         self.projects
             .retain(|p| !p.trim().is_empty() && seen.insert(crate::files::path_key(p)));
