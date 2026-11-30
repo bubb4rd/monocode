@@ -30,7 +30,7 @@ impl Shell {
     pub(super) fn project_mark(&self, path: &str, side: f32) -> AnyElement {
         project_icon(&self.appearance(path), path, side)
     }
-    pub(super) fn save_project_appearance(
+    pub(crate) fn save_project_appearance(
         &mut self,
         path: String,
         mut appearance: ProjectAppearance,
@@ -45,6 +45,10 @@ impl Shell {
             }
         }
         self.workspace.project_appearance.insert(path, appearance);
+        if let Some(monos) = self.monos.clone() {
+            let appearances = self.workspace.project_appearance.clone();
+            monos.update(cx, |m, cx| m.set_project_appearances(appearances, cx));
+        }
         self.invalidate_chrome(cx);
         self.persist(cx);
         cx.notify();
