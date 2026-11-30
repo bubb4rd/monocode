@@ -24,6 +24,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 mod work;
+mod work_items;
 use crate::{
     conversation::{Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},
@@ -140,6 +141,7 @@ pub(crate) struct Monos {
     visual_documents: HashMap<String, Entity<crate::visuals::VisualView>>,
     project_changes: changes::ProjectChanges,
     review: Option<Entity<crate::review::ReviewPane>>,
+    work_items: work_items::WorkItems,
     activity: Option<(String, Entity<crate::transcript::TranscriptView>)>,
     activity_turn: Option<usize>,
     rail_ids: Vec<String>,
@@ -387,6 +389,7 @@ impl Monos {
             visual_documents: HashMap::new(),
             project_changes: Default::default(),
             review: None,
+            work_items: Default::default(),
             activity: None,
             activity_turn: None,
             rail_ids: Vec::new(),

@@ -565,6 +565,261 @@ fn restored_panel_views_keep_only_pages_whose_subject_exists() {
         view(Route::Habit("h".into())).restored(|_| true).route,
         None
     );
+    assert_eq!(
+        view(Route::WorkItems).restored(|_| true).route,
+        Some(Route::WorkItems)
+    );
+    assert_eq!(view(Route::WorkItems).restored(|_| false).route, None);
+}
+
+/// A checkout under the test's folder whose `origin` is `repo`.
+fn github_checkout(s: &Setup, name: &str, repo: &str) -> String {
+    let dir = std::path::Path::new(&s.project).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("https://github.com/{repo}.git");
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", url.as_str()][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    dir.to_string_lossy().into_owned()
+}
+fn work_item(repo: Option<&str>, number: i64) -> crate::inbox::OpenWorkItem {
+    crate::inbox::OpenWorkItem {
+        repo: repo.map(str::to_owned),
+        kind: Some("pr".into()),
+        number,
+        url: None,
+        external: false,
+    }
+}
+fn click_work_item(
+    window: gpui::AnyWindowHandle,
+    item: crate::inbox::OpenWorkItem,
+    cx: &mut TestAppContext,
+) {
+    window
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(item), cx)
+        })
+        .unwrap();
+}
+/// A Mono's work item tabs as `(cwd, repo, number)`, and the selected one.
+fn work_item_tabs(m: &Monos, mono: &str, cx: &App) -> (Vec<(String, String, i64)>, usize) {
+    let Some(pane) = m.work_items.pane(mono) else {
+        return (Vec::new(), 0);
+    };
+    let state = &pane.read(cx).state;
+    let tabs = state
+        .tabs
+        .iter()
+        .map(|tab| match tab {
+            crate::review::ReviewTab::PullRequest {
+                cwd, repo, number, ..
+            } => (cwd.clone(), repo.clone(), *number),
+            tab => panic!("unexpected tab {tab:?}"),
+        })
+        .collect();
+    (tabs, state.active)
+}
+
+#[gpui::test]
+fn work_item_links_open_as_tabs_beside_the_mono(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    let api = github_checkout(&s, "api", "acme-test/api");
+    let web = github_checkout(&s, "web", "acme-test/web");
+    s.manager.update(cx, |m, _| {
+        m.settings = None;
+        // The workspace's own project is not one of the Mono's.
+        m.roster.get_mut(&s.id).unwrap().projects = vec![api.clone(), web.clone()];
+    });
+    let window = s.window;
+    window
+        .update(cx, |shell, w, cx| {
+            shell.close_mono_overview(w, cx);
+            assert!(!shell.workspace.right_panel_open);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    // Clicked together: a bare number means the first project, and the same
+    // number elsewhere is another tab. The last click ends up selected.
+    for item in [
+        work_item(Some("acme-test/web"), 6),
+        work_item(None, 6),
+        work_item(None, 7),
+        work_item(Some("ACME-Test/Web"), 6),
+    ] {
+        click_work_item(window.into(), item, cx);
+    }
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.workspace.right_panel_open, "the panel opens itself");
+            assert!(
+                shell.workspace.reviews.is_empty(),
+                "the workspace behind the Mono is untouched"
+            );
+            let m = s.manager.read(cx);
+            assert_eq!(m.active.as_deref(), Some(s.id.as_str()));
+            assert_eq!(m.route, Some(Route::WorkItems));
+            assert!(m.review.is_none(), "Changes keeps its own review");
+            assert_eq!(
+                work_item_tabs(m, &s.id, cx),
+                (
+                    vec![
+                        (web.clone(), "acme-test/web".into(), 6),
+                        (api.clone(), "acme-test/api".into(), 6),
+                        (api.clone(), "acme-test/api".into(), 7),
+                    ],
+                    0
+                )
+            );
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-composer").is_some());
+    assert!(visual.debug_bounds("review-tab-strip").is_some());
+    assert!(visual.debug_bounds("mono-open-work-item").is_some());
+}
+
+#[gpui::test]
+fn each_mono_keeps_its_work_items_until_they_close(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    s.manager.update(cx, |m, _| m.settings = None);
+    click_work_item(s.window.into(), work_item(Some("acme-test/api"), 6), cx);
+    cx.run_until_parked();
+
+    let other = s
+        .window
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.create(Vec::new(), w, cx);
+                m.active.clone().unwrap()
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, cx| {
+        assert_eq!(m.route, None);
+        assert!(work_item_tabs(m, &other, cx).0.is_empty());
+    });
+    s.window
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| m.open(&s.id, w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let pane = s.manager.read_with(cx, |m, cx| {
+        assert_eq!(m.route, Some(Route::WorkItems));
+        assert_eq!(work_item_tabs(m, &s.id, cx).0.len(), 1);
+        m.work_items.pane(&s.id).unwrap().clone()
+    });
+
+    pane.update(cx, |pane, cx| pane.close_active(cx));
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.route, None, "closing the last tab leaves the page");
+        assert!(m.work_items.pane(&s.id).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_monos_work_item_pops_out_into_the_workspace(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    s.manager.update(cx, |m, _| m.settings = None);
+    s.window
+        .update(cx, |shell, _, cx| {
+            let session = locked(&s.store)
+                .unwrap()
+                .create("codex", &s.project)
+                .unwrap();
+            shell.mono_install_app(session, Settings::default(), true, cx);
+        })
+        .unwrap();
+    click_work_item(s.window.into(), work_item(Some("acme-test/api"), 6), cx);
+    cx.run_until_parked();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.refresh().unwrap();
+    let button = visual.debug_bounds("mono-open-work-item").unwrap();
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(visual, |shell, _, cx| {
+            let m = s.manager.read(cx);
+            assert_eq!(m.active, None, "popping out leaves the Mono");
+            assert_eq!(work_item_tabs(m, &s.id, cx).0.len(), 1);
+            let opened = shell.workspace.active.unwrap();
+            assert!(matches!(
+                shell.workspace.reviews[&opened].tabs.as_slice(),
+                [crate::review::ReviewTab::PullRequest { repo, number: 6, .. }]
+                    if repo == "acme-test/api"
+            ));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn external_work_item_links_use_the_browser_and_the_monos_project(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let api = github_checkout(&s, "api", "acme-test/api");
+    s.manager.update(cx, |m, _| {
+        m.settings = None;
+        m.roster.get_mut(&s.id).unwrap().projects = vec![api];
+    });
+    let item = crate::inbox::OpenWorkItem {
+        external: true,
+        ..work_item(None, 6)
+    };
+    click_work_item(s.window.into(), item, cx);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/acme-test/api/pull/6")
+    );
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.route, None);
+        assert!(m.work_items.pane(&s.id).is_none());
+    });
+}
+
+#[gpui::test]
+fn floating_chat_links_open_beside_their_mono_in_the_workspace(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    let workspace: gpui::AnyWindowHandle = s.window.into();
+    let floating = workspace
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.bind_window(window, cx);
+                let id = m.create_floating(vec![s.project.clone()], cx);
+                m.open_floating(id.clone(), cx);
+                id
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let panel = s.manager.read_with(cx, |m, _| m.floating[0]);
+    click_work_item(panel, work_item(Some("acme-test/api"), 6), cx);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert_eq!(m.active.as_deref(), Some(floating.as_str()));
+        assert_eq!(m.route, Some(Route::WorkItems));
+        assert!(!m.floating_shows(&floating, cx));
+        assert_eq!(work_item_tabs(m, &floating, cx).0.len(), 1);
+        assert!(work_item_tabs(m, &s.id, cx).0.is_empty());
+    });
 }
 
 fn setup(cx: &mut TestAppContext) -> Setup {

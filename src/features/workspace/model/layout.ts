@@ -842,6 +842,36 @@ export function openPullRequestTab(
   });
 }
 
+/** A pull request file with its resolved metadata, or itself if unchanged. */
+export function patchPullRequestFile(
+  file: FilePaneTab,
+  patch: Partial<PullRequestTabSource>,
+): FilePaneTab {
+  if (!file.pullRequest) return file;
+  const nextPr: PullRequestTabSource = {
+    ...file.pullRequest,
+    ...(patch.repo?.trim() ? { repo: patch.repo.trim() } : {}),
+    ...(patch.kind ? { kind: patch.kind } : {}),
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.url !== undefined ? { url: patch.url } : {}),
+  };
+  if (
+    nextPr.repo === file.pullRequest.repo &&
+    nextPr.kind === file.pullRequest.kind &&
+    nextPr.title === file.pullRequest.title &&
+    nextPr.url === file.pullRequest.url
+  ) {
+    return file;
+  }
+  return {
+    ...file,
+    path: nextPr.repo
+      ? `pr:${nextPr.repo.toLowerCase()}#${nextPr.number}`
+      : file.path,
+    pullRequest: nextPr,
+  };
+}
+
 /** Update a pull request tab's resolved metadata (title, kind, repo, url). */
 export function updatePullRequestTab(
   tab: WorkspaceTab,
@@ -851,31 +881,10 @@ export function updatePullRequestTab(
   let changed = false;
   const editorPanes = tab.editorPanes.map((pane) => {
     const files = pane.files.map((file) => {
-      if (file.id !== fileId || !file.pullRequest) return file;
-      const nextPr: PullRequestTabSource = {
-        ...file.pullRequest,
-        ...(patch.repo?.trim() ? { repo: patch.repo.trim() } : {}),
-        ...(patch.kind ? { kind: patch.kind } : {}),
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        ...(patch.url !== undefined ? { url: patch.url } : {}),
-      };
-      if (
-        nextPr.repo === file.pullRequest.repo &&
-        nextPr.kind === file.pullRequest.kind &&
-        nextPr.title === file.pullRequest.title &&
-        nextPr.url === file.pullRequest.url
-      ) {
-        return file;
-      }
-      changed = true;
-      const nextPath = nextPr.repo
-        ? `pr:${nextPr.repo.toLowerCase()}#${nextPr.number}`
-        : file.path;
-      return {
-        ...file,
-        path: nextPath,
-        pullRequest: nextPr,
-      };
+      if (file.id !== fileId) return file;
+      const next = patchPullRequestFile(file, patch);
+      changed ||= next !== file;
+      return next;
     });
     return files === pane.files ? pane : { ...pane, files };
   });

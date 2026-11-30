@@ -133,6 +133,18 @@ import {
   MonoOverview,
   type MonoOverviewTab,
 } from "../features/monos/ui/MonoOverview";
+import { MonoWorkItemsPage } from "../features/monos/ui/MonoWorkItemsPage";
+import {
+  addMonoWorkItem,
+  filterMonoWorkItems,
+  monoWorkItemProjects,
+  patchMonoWorkItem,
+  reorderMonoWorkItems,
+  resolveMonoWorkItem,
+  selectMonoWorkItem,
+  showMonoWorkItems,
+  type MonoWorkItemsById,
+} from "../features/monos/model/monoWorkItems";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
 import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
 import {
@@ -758,6 +770,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseGithubWorkItemUrl } from "../features/files/model/prReferences";
 import {
   OpenWorkItemContext,
+  workItemUrl,
   type OpenWorkItemRequest,
 } from "../features/inbox/model/openWorkItemContext";
 import {
@@ -1188,11 +1201,24 @@ function Workspace({
   monoOverviewOpenRef.current = monoOverviewOpen;
   const monoOverviewTabRef = useRef(monoOverviewTab);
   monoOverviewTabRef.current = monoOverviewTab;
+  // The pull requests and issues each Mono's chat opened over its overview,
+  // kept with that Mono while another one is open.
+  const [monoWorkItems, setMonoWorkItems] = useState<MonoWorkItemsById>(
+    () => new Map(),
+  );
+  const monoWorkItemQueue = useRef(Promise.resolve());
+  const hideMonoWorkItems = useCallback(() => {
+    const monoId =
+      monoViewIdRef.current && monoForSession(monoViewIdRef.current)?.id;
+    if (monoId)
+      setMonoWorkItems((all) => showMonoWorkItems(all, monoId, false));
+  }, []);
   // The Mono whose settings dialog is open; another Mono's view closes it.
   const [monoSettingsFor, setMonoSettingsFor] = useState<string | null>(null);
   // A document opened from the chat shows on the overview's Documents tab,
   // the same page the tab opens it on.
   const onOpenMonoArtifact = useCallback((_sessionId: string, id: string) => {
+    hideMonoWorkItems();
     setMonoShownSession(null);
     setMonoOverviewDocument(id);
     setMonoOverviewTab("documents");
@@ -1232,7 +1258,8 @@ function Workspace({
     if (monoOverviewOpen) return;
     setMonoShownSession(null);
     setMonoOverviewDocument(null);
-  }, [monoOverviewOpen]);
+    hideMonoWorkItems();
+  }, [hideMonoWorkItems, monoOverviewOpen]);
   // Whether the shown session, rather than the Mono's chat, holds focus.
   const [monoShownSessionFocused, setMonoShownSessionFocused] = useState(false);
   const shownMonoSessionId =
@@ -1248,6 +1275,7 @@ function Workspace({
       const shown =
         monoOverviewOpenRef.current &&
         monoOverviewTabRef.current === "activity";
+      hideMonoWorkItems();
       setMonoShownSession(null);
       setMonoOverviewDocument(null);
       setMonoOverviewTab("activity");
@@ -1258,7 +1286,7 @@ function Workspace({
           : { sessionId, turnId, blocks },
       );
     },
-    [],
+    [hideMonoWorkItems],
   );
   const monoViewIdRef = useRef(monoViewId);
   monoViewIdRef.current = monoViewId;
@@ -3451,36 +3479,91 @@ function Workspace({
     [],
   );
 
+  const openWorkItemTab = useCallback(
+    (cwd: string, source: PullRequestTabSource) => {
+      const targetTabId = activeTabIdRef.current;
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === targetTabId
+            ? openPullRequestTab(tab, cwd, source, sidebarCwdRef.current)
+            : tab,
+        ),
+      );
+      setProjectTerminalFocused(false);
+      setComposerFocused(false);
+    },
+    [],
+  );
+
+  /** A Mono's link in the browser, or as a tab beside its chat. */
+  const openMonoWorkItem = useCallback(
+    async (monoId: string, request: OpenWorkItemRequest) => {
+      const mono = findMono(monoId);
+      if (!mono) return;
+      const chat = sessionsRef.current.find(
+        (session) => session.id === mono.sessionId,
+      );
+      const projects = monoWorkItemProjects(
+        mono.projects,
+        chat ? sessionWorkCwd(chat) : "",
+        request.cwd,
+        gitCwdRef.current || sidebarCwdRef.current,
+      );
+      if (request.external) {
+        const url =
+          workItemUrl(request) ??
+          workItemUrl(
+            request,
+            (await resolveMonoWorkItem(projects, undefined)).repo,
+          );
+        if (url) await openUrl(url);
+        return;
+      }
+      setMonoShownSession(null);
+      setMonoShownSessionFocused(false);
+      setMonoOverviewDocument(null);
+      setMonoOverviewOpen(true);
+      // The page shows at once; its tab follows when the repository is known.
+      setMonoWorkItems((all) => showMonoWorkItems(all, monoId, true));
+      const resolving = resolveMonoWorkItem(projects, request.repo);
+      // Tabs open in the order their links were clicked.
+      monoWorkItemQueue.current = monoWorkItemQueue.current.then(async () => {
+        const { cwd, repo } = await resolving;
+        if (!findMono(monoId)) return;
+        setMonoWorkItems((all) =>
+          addMonoWorkItem(all, monoId, cwd, {
+            repo,
+            kind: request.kind,
+            number: request.number,
+            url: request.url,
+          }),
+        );
+      });
+    },
+    [],
+  );
+
   const onOpenWorkItem = useCallback(
     (request: OpenWorkItemRequest) => {
+      const mono = monoViewIdRef.current
+        ? monoForSession(monoViewIdRef.current)
+        : undefined;
       const cwd =
         request.cwd?.trim() || gitCwdRef.current || sidebarCwdRef.current;
-      const segment = request.kind === "issue" ? "issues" : "pull";
       if (request.external) {
-        const directUrl =
-          request.url?.trim() ||
-          (request.repo?.trim()
-            ? `https://github.com/${request.repo.trim()}/${segment}/${request.number}`
-            : "");
-        if (directUrl) {
-          void openUrl(directUrl).catch((error) => {
-            console.error("Failed to open GitHub work item:", error);
-          });
-          return;
-        }
-        if (cwd) {
-          void githubRepo(cwd)
-            .then((repo) => {
-              const trimmed = repo.trim();
-              if (!trimmed) return;
-              return openUrl(
-                `https://github.com/${trimmed}/${segment}/${request.number}`,
-              );
-            })
-            .catch((error) => {
-              console.error("Failed to resolve GitHub repository:", error);
-            });
-        }
+        const opening = mono
+          ? openMonoWorkItem(mono.id, request)
+          : (async () => {
+              const url =
+                workItemUrl(request) ??
+                (cwd
+                  ? workItemUrl(request, await githubRepo(cwd))
+                  : undefined);
+              if (url) await openUrl(url);
+            })();
+        void opening.catch((error) => {
+          console.error("Failed to open GitHub work item:", error);
+        });
         return;
       }
 
@@ -3490,30 +3573,20 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       setInboxViewOpen(false);
+      if (mono) {
+        void openMonoWorkItem(mono.id, request);
+        return;
+      }
+      // A view whose Mono was just deleted would cover the tab.
       if (monoViewIdRef.current) closeMonoView();
-
-      const targetTabId = activeTabIdRef.current;
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.id === targetTabId
-            ? openPullRequestTab(
-                tab,
-                cwd,
-                {
-                  repo: request.repo,
-                  kind: request.kind,
-                  number: request.number,
-                  url: request.url,
-                },
-                sidebarCwdRef.current,
-              )
-            : tab,
-        ),
-      );
-      setProjectTerminalFocused(false);
-      setComposerFocused(false);
+      openWorkItemTab(cwd, {
+        repo: request.repo,
+        kind: request.kind,
+        number: request.number,
+        url: request.url,
+      });
     },
-    [closeMonoView],
+    [closeMonoView, openMonoWorkItem, openWorkItemTab],
   );
 
   const onToggleRunningTerminal = useCallback(
@@ -4582,6 +4655,7 @@ function Workspace({
   // A Mono view covers the workspace, so its session changes open on the
   // overview's Changes tab instead of in a project tab hidden behind it.
   const openMonoChanges = useCallback((request: MonoChangesRequest) => {
+    hideMonoWorkItems();
     setMonoShownSession(null);
     setMonoOverviewDocument(null);
     setMonoChangesRequest(request);
@@ -5367,6 +5441,7 @@ function Workspace({
       // from what it shows to this session, never through the list.
       const session = await ensureOpenSession(launchedId).catch(() => null);
       if (monoViewIdRef.current !== monoSessionId) return;
+      hideMonoWorkItems();
       setMonoOverviewTab("sessions");
       setMonoOverviewDocument(null);
       setMonoOverviewOpen(true);
@@ -6179,6 +6254,11 @@ function Workspace({
         }
       }
       removeMono(monoId);
+      setMonoWorkItems((all) => {
+        const next = new Map(all);
+        next.delete(monoId);
+        return next;
+      });
       if (lastMonoIdRef.current === monoId) lastMonoIdRef.current = undefined;
     },
     [closeMonoView, history, onRemoveHistorySession],
@@ -6644,6 +6724,35 @@ function Workspace({
       workspaceNavigation.selectProject,
     ],
   );
+
+  // A work item leaving its Mono for the workspace. It waits for the project
+  // switch to land, since only then is the tab it belongs beside known.
+  const [poppedOutWorkItem, setPoppedOutWorkItem] =
+    useState<FilePaneTab | null>(null);
+  const onOpenMonoWorkItemInWorkspace = useCallback(
+    (monoId: string, file: FilePaneTab) => {
+      const mono = findMono(monoId);
+      // Only its own projects are selected: a session it started may work in
+      // a worktree, which is not a project of its own.
+      if (mono && monoWorksOn(mono, file.cwd)) onSelectProject(file.cwd);
+      else closeMonoView();
+      setPoppedOutWorkItem(file);
+    },
+    [closeMonoView, onSelectProject],
+  );
+  useEffect(() => {
+    if (!poppedOutWorkItem) return;
+    if (!monoViewId && workspaceNavigation.pending) return;
+    setPoppedOutWorkItem(null);
+    // Opening a Mono again meanwhile supersedes it.
+    if (!monoViewId && poppedOutWorkItem.pullRequest)
+      openWorkItemTab(poppedOutWorkItem.cwd, poppedOutWorkItem.pullRequest);
+  }, [
+    monoViewId,
+    openWorkItemTab,
+    poppedOutWorkItem,
+    workspaceNavigation.pending,
+  ]);
 
   const pickProject = useCallback(async () => {
     // Several folders can be taken at once; each opens as its own project, and
@@ -13573,6 +13682,10 @@ function Workspace({
       const sessionId = findMono(monoId)?.sessionId;
       if (sessionId) onOpenMonoArtifact(sessionId, id);
     },
+    openWorkItem: async (monoId, request) => {
+      if (!request.external) await onOpenMono(monoId);
+      await openMonoWorkItem(monoId, request);
+    },
     openFile: onOpenFile,
     resume: onUsageLimitResume,
     create: () => createMono().id,
@@ -13790,6 +13903,57 @@ function Workspace({
         ),
       }
     : undefined;
+  const monoViewWorkItems = monoViewMono
+    ? monoWorkItems.get(monoViewMono.id)
+    : undefined;
+  const monoWorkItemsPage =
+    monoViewMono && monoViewWorkItems?.shown ? (
+      <MonoWorkItemsPage
+        items={monoViewWorkItems}
+        visible={monoCovers && monoOverviewOpen}
+        repairSessions={repairSessions}
+        onSelect={(fileId) =>
+          setMonoWorkItems((all) =>
+            selectMonoWorkItem(all, monoViewMono.id, fileId),
+          )
+        }
+        onCloseTab={(fileId) =>
+          setMonoWorkItems((all) =>
+            filterMonoWorkItems(
+              all,
+              monoViewMono.id,
+              (file) => file.id !== fileId,
+            ),
+          )
+        }
+        onCloseOtherTabs={(fileId) =>
+          setMonoWorkItems((all) =>
+            filterMonoWorkItems(
+              all,
+              monoViewMono.id,
+              (file) => file.id === fileId,
+            ),
+          )
+        }
+        onReorder={(ids) =>
+          setMonoWorkItems((all) =>
+            reorderMonoWorkItems(all, monoViewMono.id, ids),
+          )
+        }
+        onUpdateTab={(fileId, patch) =>
+          setMonoWorkItems((all) =>
+            patchMonoWorkItem(all, monoViewMono.id, fileId, patch),
+          )
+        }
+        onRepairChecks={onRepairChecks}
+        onOpenSession={onOpenInboxSession}
+        onOpenInWorkspace={(file) =>
+          onOpenMonoWorkItemInWorkspace(monoViewMono.id, file)
+        }
+        onBack={hideMonoWorkItems}
+        onClose={() => setMonoOverviewOpen(false)}
+      />
+    ) : undefined;
   const monoOverviewPanel =
     monoViewMono && monoViewSession ? (
       <MonoOverview
@@ -13830,6 +13994,7 @@ function Workspace({
         }}
         shownDocumentId={monoOverviewDocument ?? undefined}
         onBackFromDocument={() => setMonoOverviewDocument(null)}
+        workItemsPage={monoWorkItemsPage}
         onOpenFile={onOpenFile}
         onClose={() => setMonoOverviewOpen(false)}
         windowControls={monoCovers && !IS_MAC ? <WindowControls /> : undefined}

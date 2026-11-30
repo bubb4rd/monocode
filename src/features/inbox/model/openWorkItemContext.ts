@@ -10,6 +10,19 @@ export type OpenWorkItemRequest = {
   external?: boolean;
 };
 
+/** The item's page on GitHub, when its repository is known. */
+export function workItemUrl(
+  request: OpenWorkItemRequest,
+  resolvedRepo?: string,
+): string | undefined {
+  const url = request.url?.trim();
+  if (url) return url;
+  const repo = request.repo?.trim() || resolvedRepo?.trim();
+  if (!repo) return undefined;
+  const segment = request.kind === "issue" ? "issues" : "pull";
+  return `https://github.com/${repo}/${segment}/${request.number}`;
+}
+
 export type OpenWorkItemFn = (request: OpenWorkItemRequest) => void;
 
 export const OpenWorkItemContext = createContext<OpenWorkItemFn | undefined>(
