@@ -244,6 +244,7 @@ pub(crate) struct SettingsView {
     discovery_task: Option<Task<()>>,
     selected_project: String,
     provider_scope: String,
+    account_scope: String,
     mcp_filter: String,
     fields: HashMap<&'static str, Entity<Input>>,
     connections: pages::ConnectionsState,
@@ -258,6 +259,7 @@ pub(crate) struct SettingsView {
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
+    background_cropper: Entity<crate::background_cropper::BackgroundCropper>,
     mobile: pages::MobileState,
     _subscriptions: Vec<Subscription>,
 }
@@ -336,6 +338,31 @@ impl SettingsView {
                 }
             }),
         ];
+        let background_cropper = cx.new(|cx| {
+            crate::background_cropper::BackgroundCropper::new(
+                236.,
+                "chat-background-preview",
+                "Choose an image",
+                true,
+                cx,
+            )
+        });
+        subscriptions.push(cx.observe(&background_cropper, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(
+            &background_cropper,
+            |this, _, event: &crate::background_cropper::CropperEvent, cx| match *event {
+                crate::background_cropper::CropperEvent::FramingChanged { x, y, zoom } => {
+                    this.update(cx, |p| {
+                        p.chat_background_x = x;
+                        p.chat_background_y = y;
+                        p.chat_background_zoom = zoom;
+                    });
+                }
+                crate::background_cropper::CropperEvent::ChooseImage => {
+                    cx.emit(SettingsEvent::ChooseBackground);
+                }
+            },
+        ));
         if let Some(center) = crate::accounts::get(cx) {
             subscriptions.push(cx.observe(&center, |_, _, cx| cx.notify()));
         }
@@ -394,6 +421,7 @@ impl SettingsView {
             discovery_task: None,
             selected_project,
             provider_scope: "global".into(),
+            account_scope: "global".into(),
             mcp_filter: "all".into(),
             fields: HashMap::new(),
             connections: pages::ConnectionsState::default(),
@@ -408,6 +436,7 @@ impl SettingsView {
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
+            background_cropper,
             mobile: pages::MobileState::default(),
             _subscriptions: subscriptions,
         };

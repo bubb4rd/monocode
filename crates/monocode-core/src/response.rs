@@ -150,6 +150,39 @@ pub fn read_call(session: i64, project: Option<&str>) -> Option<serde_json::Valu
         || serde_json::json!({"sessionId":session,"project":project,"limit":1,"maxChars":6000}),
     )
 }
+/// The rows after the latest prompt, whether the user or MonoCode sent it.
+fn latest_turn(rows: &[Row]) -> &[Row] {
+    &rows[rows.iter().rposition(Row::is_prompt).map_or(0, |i| i + 1)..]
+}
+/// The last non-blank assistant message in `rows`, with the index after it.
+fn last_message(rows: &[Row]) -> Option<(usize, String)> {
+    // Assistant messages as (start, end) row ranges; continuation rows join theirs.
+    let mut messages: Vec<(usize, usize)> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if row.role != "assistant" {
+            continue;
+        }
+        match messages.last_mut() {
+            Some(last) if last.1 == i && !row.first => last.1 = i + 1,
+            _ => messages.push((i, i + 1)),
+        }
+    }
+    messages.iter().rev().find_map(|&(from, to)| {
+        let text = normalized(
+            &rows[from..to]
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<String>(),
+        );
+        (!text.is_empty()).then_some((to, text))
+    })
+}
+/// The full final reply of the latest turn: its last non-blank assistant
+/// message. Empty when that turn wrote none, so an earlier turn's reply
+/// never stands in for it.
+pub fn turn_reply(rows: &[Row]) -> String {
+    last_message(latest_turn(rows)).map_or_else(String::new, |(_, text)| text)
+}
 /// A delegated session's completion report: the last non-blank assistant
 /// message of its latest turn. Interim progress messages and earlier turns'
 /// reports, which the Mono has already received, are left out. Over budget,
@@ -162,27 +195,8 @@ pub fn completion_report(
     read: Option<&serde_json::Value>,
     count: usize,
 ) -> String {
-    let turn = &rows[rows.iter().rposition(Row::is_prompt).map_or(0, |i| i + 1)..];
-    // Assistant messages as (start, end) row ranges; continuation rows join theirs.
-    let mut messages: Vec<(usize, usize)> = Vec::new();
-    for (i, row) in turn.iter().enumerate() {
-        if row.role != "assistant" {
-            continue;
-        }
-        match messages.last_mut() {
-            Some(last) if last.1 == i && !row.first => last.1 = i + 1,
-            _ => messages.push((i, i + 1)),
-        }
-    }
-    let answer = messages.iter().rev().find_map(|&(from, to)| {
-        let text = normalized(
-            &turn[from..to]
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>(),
-        );
-        (!text.is_empty()).then_some((to, text))
-    });
+    let turn = latest_turn(rows);
+    let answer = last_message(turn);
     let after = &turn[answer.as_ref().map_or(0, |(to, _)| *to)..];
     let error = after
         .iter()
@@ -472,6 +486,44 @@ mod tests {
     }
     fn report(rows: &[Row]) -> String {
         completion_report(rows, TurnEnd::Unknown, None, 12000)
+    }
+
+    #[test]
+    fn turn_reply_keeps_every_paragraph_after_an_internal_prompt() {
+        let done = tool(ToolState::Completed);
+        let answer = format!(
+            "First paragraph.\n\n{}\n\nLast paragraph.",
+            "A finding with detail.\n".repeat(60).trim_end()
+        );
+        let mut steps = vec![
+            ("user", "Private question"),
+            ("assistant", "Private answer."),
+            ("mono-system", "[Mono request from Lead · Question]"),
+            ("assistant", "Let me check."),
+            ("tool", done.as_str()),
+            ("assistant", answer.as_str()),
+            ("assistant", "\n\n"),
+        ];
+        let transcript = rows(&steps);
+        assert!(
+            transcript.iter().any(|r| r.role == "assistant" && !r.first),
+            "the answer must span continuation rows"
+        );
+        assert!(answer.chars().count() > 240);
+        assert_eq!(turn_reply(&transcript), answer);
+
+        // A prompt long enough to span rows is still one prompt.
+        let prompt = "Request line\n".repeat(60);
+        steps[2].1 = &prompt;
+        assert_eq!(turn_reply(&rows(&steps)), answer);
+
+        // A silent turn has no reply, whichever role its prompt has.
+        for role in ["user", "mono-system"] {
+            let mut silent = steps.clone();
+            silent.extend([(role, "Next"), ("assistant", ""), ("tool", done.as_str())]);
+            assert_eq!(turn_reply(&rows(&silent)), "", "{role}");
+        }
+        assert_eq!(turn_reply(&[]), "");
     }
 
     #[test]

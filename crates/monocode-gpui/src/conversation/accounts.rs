@@ -122,7 +122,14 @@ impl Conversation {
                     self.settings.account.clone(),
                     self.account_model(),
                 );
-                center.update(cx, |center, cx| center.refresh(key, true, cx));
+                center.update(cx, |center, cx| {
+                    center.refresh(key, true, cx);
+                    if monocode_core::accounts::supports_profiles(kind)
+                        && center.book.list(kind).len() > 1
+                    {
+                        center.load_provider(kind, false, cx);
+                    }
+                });
             }
             self.tick_usage(cx);
         }

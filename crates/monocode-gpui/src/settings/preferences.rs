@@ -54,6 +54,9 @@ pub(crate) struct Preferences {
     pub chat_background_scope: String,
     pub chat_background_empty: u32,
     pub chat_background_session: u32,
+    pub chat_background_x: f32,
+    pub chat_background_y: f32,
+    pub chat_background_zoom: f32,
     pub collapsed_project_rail: String,
     pub ui_scale: u32,
     pub show_excluded_files: bool,
@@ -150,6 +153,9 @@ impl Default for Preferences {
             chat_background_scope: "all".into(),
             chat_background_empty: 24,
             chat_background_session: 24,
+            chat_background_x: 0.5,
+            chat_background_y: 0.5,
+            chat_background_zoom: 1.,
             collapsed_project_rail: "compact".into(),
             ui_scale: 100,
             show_excluded_files: false,
@@ -256,8 +262,45 @@ impl Preferences {
         self.diff_palette = d.diff_palette;
         self.chat_background_effect = d.chat_background_effect;
         self.chat_background = d.chat_background;
+        self.chat_background_x = d.chat_background_x;
+        self.chat_background_y = d.chat_background_y;
+        self.chat_background_zoom = d.chat_background_zoom;
         self.ui_scale = d.ui_scale;
         self.collapsed_project_rail = d.collapsed_project_rail;
+    }
+
+    /// Global chat background settings converted to a normalized `Background`.
+    pub(crate) fn chat_background_settings(
+        &self,
+    ) -> Option<monocode_core::project_appearance::Background> {
+        use monocode_core::project_appearance::{Background, Effect, Scope};
+        let path = self.chat_background.as_ref()?.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let mut background = Background {
+            path: path.to_owned(),
+            effect: match self.chat_background_effect.as_str() {
+                "dither" => Effect::Dither,
+                "ascii" => Effect::Ascii,
+                "halftone" => Effect::Halftone,
+                "scanlines" => Effect::Scanlines,
+                "gradient-blur" => Effect::GradientBlur,
+                _ => Effect::None,
+            },
+            scope: if self.chat_background_scope == "empty" {
+                Scope::Empty
+            } else {
+                Scope::All
+            },
+            empty_opacity: self.chat_background_empty.clamp(5, 65) as f32 / 100.,
+            session_opacity: self.chat_background_session.clamp(5, 65) as f32 / 100.,
+            position_x: self.chat_background_x,
+            position_y: self.chat_background_y,
+            zoom: self.chat_background_zoom,
+        };
+        background.normalize();
+        Some(background)
     }
 }
 

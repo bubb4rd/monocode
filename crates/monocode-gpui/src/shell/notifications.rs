@@ -1,6 +1,7 @@
 //! Hosts the same notification stack as App.tsx, and routes native clicks.
 use super::*;
 use crate::notifications::{
+    account_usage::{AccountUsageEvent, AccountUsageNotice},
     app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
     approvals::{self, ApprovalNotices, SessionInputs},
     delivery::{self, Permission, Target},
@@ -17,6 +18,7 @@ use std::{sync::mpsc::Receiver, time::Duration};
 
 pub(super) struct State {
     pub region: AnchorSlot,
+    pub account_usage: Entity<AccountUsageNotice>,
     pub harness: Entity<HarnessUpdates>,
     pub approvals: Entity<ApprovalNotices>,
     pub reminders: Entity<reminders::View>,
@@ -52,6 +54,7 @@ impl State {
     pub(super) fn new(workspace: &Workspace, store: Database, cx: &mut Context<Shell>) -> Self {
         Self {
             region: AnchorSlot::default(),
+            account_usage: cx.new(|_| AccountUsageNotice::default()),
             harness: cx
                 .new(|cx| HarnessUpdates::new(workspace.preferences.hidden_providers.clone(), cx)),
             approvals: cx.new(|_| ApprovalNotices::default()),
@@ -118,6 +121,7 @@ impl Shell {
     /// frames still produces exactly one completion. Render sync shares the set.
     pub(super) fn notification_session_changed(&mut self, id: i64, cx: &mut Context<Self>) {
         self.process_notification_inputs(cx);
+        self.sync_account_usage_notice(cx);
         let Some(view) = self.sessions.get(&id) else {
             return;
         };
@@ -154,6 +158,53 @@ impl Shell {
 
     pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
         self.bind_linked_activity(cx);
+        self.observations.push(cx.subscribe(
+            &self.notification_state.account_usage,
+            |_this, _, event: &AccountUsageEvent, cx| match event {
+                AccountUsageEvent::Switch {
+                    kind,
+                    account_id,
+                    project,
+                    mono,
+                    session,
+                    set_default,
+                } => {
+                    if let Some(center) = crate::accounts::get(cx) {
+                        center.update(cx, |center, cx| {
+                            if *set_default {
+                                center.choose_and_set_default(
+                                    *kind,
+                                    account_id.clone(),
+                                    project.clone(),
+                                    mono.clone(),
+                                    *session,
+                                    cx,
+                                );
+                            } else {
+                                center.choose(
+                                    *kind,
+                                    account_id.clone(),
+                                    project.clone(),
+                                    mono.clone(),
+                                    *session,
+                                    cx,
+                                );
+                            }
+                        });
+                    }
+                    cx.notify();
+                }
+                AccountUsageEvent::ManageAccounts => {
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.open_settings(crate::settings::Section::Providers, window, cx)
+                        });
+                    })
+                    .detach();
+                }
+                AccountUsageEvent::Dismiss => cx.notify(),
+            },
+        ));
         self.observations.push(cx.subscribe(
             &self.notification_state.updater,
             |this, _, event: &UpdaterEvent, cx| {
@@ -982,6 +1033,14 @@ impl Shell {
             })
             .when(state.file_error.read(cx).is_visible(), |stack| {
                 stack.child(state.file_error.clone())
+            })
+            .when(state.account_usage.read(cx).is_visible(), |d| {
+                d.child(
+                    div()
+                        .w(px(340.))
+                        .max_w_full()
+                        .child(state.account_usage.clone()),
+                )
             })
             .when(!state.reminders.read(cx).is_empty(), |d| {
                 d.child(

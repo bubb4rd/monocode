@@ -543,6 +543,17 @@ impl Conversation {
         if self.summary.provider != provider.id() {
             self.summary.provider = provider.id().into();
             self.summary.provider_id = None;
+            self.settings.account = crate::accounts::get(cx)
+                .map(|center| {
+                    let center = center.read(cx);
+                    if let Some(mono) = &self.settings.mono {
+                        center.selected_for_mono(provider, &mono.mono.id)
+                    } else {
+                        center.selected(provider, &self.summary.cwd)
+                    }
+                })
+                .unwrap_or_default();
+            self.settings.usage_limit = None;
             self.catalog.clear();
         }
         self.model = model;

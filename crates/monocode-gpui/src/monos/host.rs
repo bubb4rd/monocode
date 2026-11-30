@@ -293,7 +293,17 @@ impl Monos {
                             .map(|s| s.read(cx).settings.account.clone())
                             .unwrap_or_else(|| {
                                 crate::accounts::get(cx)
-                                    .map(|center| center.read(cx).selected(kind, &project))
+                                    .map(|center| {
+                                        let center = center.read(cx);
+                                        if let Some(id) = center.book.mono_override(kind, &mono.id)
+                                        {
+                                            center.profile(id)
+                                        } else if project.is_empty() {
+                                            center.selected_for_mono(kind, &mono.id)
+                                        } else {
+                                            center.selected(kind, &project)
+                                        }
+                                    })
                                     .unwrap_or_default()
                             });
                         (kind, profile)
@@ -332,7 +342,16 @@ impl Monos {
                     }
                     if source_provider != provider {
                         settings.account = crate::accounts::get(cx)
-                            .map(|center| center.read(cx).selected(kind, &project))
+                            .map(|center| {
+                                let center = center.read(cx);
+                                if let Some(id) = center.book.mono_override(kind, &mono.id) {
+                                    center.profile(id)
+                                } else if project.is_empty() {
+                                    center.selected_for_mono(kind, &mono.id)
+                                } else {
+                                    center.selected(kind, &project)
+                                }
+                            })
                             .unwrap_or_default();
                     }
                     let placement = self

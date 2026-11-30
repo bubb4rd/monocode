@@ -1517,16 +1517,28 @@ impl Monos {
             return;
         };
         self.ensure_chat(id, cx);
-        let mut inherited = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).settings.clone())
-            .unwrap_or_default();
         let provider = self
             .chats
             .get(id)
             .map(|v| v.read(cx).summary.provider.clone())
             .unwrap_or_else(|| "codex".into());
+        let mut inherited = self
+            .chats
+            .get(id)
+            .map(|v| v.read(cx).settings.clone())
+            .unwrap_or_else(|| {
+                let account = crate::accounts::get(cx)
+                    .map(|center| {
+                        center
+                            .read(cx)
+                            .selected_for_mono(Kind::from_id(&provider), id)
+                    })
+                    .unwrap_or_default();
+                Settings {
+                    account,
+                    ..Default::default()
+                }
+            });
         let store = self.store.clone();
         let target = id.to_string();
         let work = cx.background_executor().spawn(async move {

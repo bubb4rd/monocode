@@ -10,6 +10,7 @@ mod app_menu;
 mod arcade;
 mod assets;
 mod automations;
+mod background_cropper;
 mod changes;
 mod composer_completion;
 mod composer_motion;
