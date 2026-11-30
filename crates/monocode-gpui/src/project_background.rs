@@ -230,6 +230,7 @@ impl ProjectBackground {
         let preview = self.preview;
         let empty = self.empty;
         let haze = settings.effect == Effect::GradientBlur;
+        let dither = settings.effect == Effect::Dither;
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -246,7 +247,7 @@ impl ProjectBackground {
                             ..Default::default()
                         })
                         .border_color(gpui_apple::metal_renderer::background_mask_marker(
-                            begin, empty, haze, preview, opacity,
+                            begin, empty, haze, dither, preview, opacity,
                         )),
                 );
                 #[cfg(not(target_os = "macos"))]
@@ -304,6 +305,13 @@ fn corners(bounds: Bounds<Pixels>, preview: bool, card: Option<Bounds<Pixels>>) 
         bottom_left: if bottom && left { radius } else { px(0.) },
     }
 }
+fn texture_effect(effect: Effect) -> Effect {
+    #[cfg(target_os = "macos")]
+    if matches!(effect, Effect::Dither | Effect::GradientBlur) {
+        return Effect::None;
+    }
+    effect
+}
 impl Render for ProjectBackground {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = self.settings.clone().filter(|s| s.opacity(self.empty) > 0.) else {
@@ -311,7 +319,7 @@ impl Render for ProjectBackground {
         };
         let key = Key {
             path: settings.path.clone(),
-            effect: settings.effect,
+            effect: texture_effect(settings.effect),
             #[cfg(not(target_os = "macos"))]
             empty: settings.effect != Effect::GradientBlur || self.empty,
             #[cfg(not(target_os = "macos"))]
@@ -464,10 +472,36 @@ mod tests {
             assert!(!background.loading);
             assert!(Arc::ptr_eq(background.image.as_ref().unwrap(), &image));
         });
+        #[cfg(target_os = "macos")]
+        {
+            warm.update(cx, |background, cx| {
+                background.configure(
+                    Some(Background {
+                        effect: Effect::None,
+                        ..settings.clone()
+                    }),
+                    true,
+                    None,
+                    cx,
+                );
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            warm.read_with(cx, |background, _| {
+                assert!(!background.loading);
+                assert!(
+                    Arc::ptr_eq(background.image.as_ref().unwrap(), &image),
+                    "GPU-shaded Dither and None share the source texture on macOS"
+                );
+            });
+        }
         warm.update(cx, |background, cx| {
             background.configure(
                 Some(Background {
-                    effect: Effect::None,
+                    effect: Effect::Ascii,
                     ..settings.clone()
                 }),
                 true,
@@ -526,7 +560,7 @@ mod tests {
                         empty: true,
                         key: Some(Key {
                             path: "prepared-artwork".into(),
-                            effect: Effect::Dither,
+                            effect: texture_effect(Effect::Dither),
                             #[cfg(not(target_os = "macos"))]
                             empty: true,
                             #[cfg(not(target_os = "macos"))]
@@ -553,7 +587,7 @@ mod tests {
                         #[cfg(target_os = "macos")]
                         {
                             let marker = gpui_apple::metal_renderer::background_mask_marker(
-                                false, true, false, true, 0.24,
+                                false, true, false, true, true, 0.24,
                             );
                             let quads = _window.painted_quads();
                             let mask = quads

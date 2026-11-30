@@ -1425,9 +1425,21 @@ fragment float4 project_background_fragment(
   uint2 pixel = uint2(input.position.xy - params->origin);
   float2 local = input.position.xy - params->region_origin;
   float y = local.y / params->region_size.y;
-  bool haze = params->mode >= 3.;
-  bool empty = params->mode != 2. && params->mode != 4.;
+  bool haze = params->mode >= 3. && params->mode <= 5.;
+  bool dither = params->mode >= 6.;
+  bool empty = params->mode != 2. && params->mode != 4. && params->mode != 7.;
   float4 layer = artwork.read(pixel);
+  if (dither && layer.a > 1e-4) {
+    float2 cell = floor(local / params->scale);
+    float thresh = fract(52.9829189 * fract(dot(cell, float2(0.06711056, 0.00583715))));
+    float peak = max(layer.r, max(layer.g, layer.b)) / layer.a;
+    if (peak > 1e-4) {
+      float q_peak = clamp(floor(peak * 3. + thresh) / 3., 0., 1.);
+      layer.rgb *= q_peak / peak;
+    } else {
+      layer.rgb = float3(0.);
+    }
+  }
   if (haze) {
     float soft_mask = saturate((y - 0.18) / (empty ? 0.42 : 0.52));
     float strong_mask = saturate((y - (empty ? 0.28 : 0.22)) / (empty ? 0.48 : 0.54));
