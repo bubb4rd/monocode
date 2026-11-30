@@ -3,9 +3,23 @@
 mod avatar;
 mod diff;
 mod document;
+mod pr_view;
 mod ui;
 pub(crate) use avatar::image as avatar_image;
+pub(crate) use pr_view::{WorkItemEvent, WorkItemView};
 pub(crate) use ui::relative_time;
+
+/// Open a GitHub pull request or issue in a right-hand review tab (or externally
+/// in the browser when `external` is set, e.g. via Cmd/Ctrl+Click).
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = inbox, no_json)]
+pub(crate) struct OpenWorkItem {
+    pub repo: Option<String>,
+    pub kind: Option<String>,
+    pub number: i64,
+    pub url: Option<String>,
+    pub external: bool,
+}
 
 use crate::{
     diff_view::{DiffEvent, DiffView},

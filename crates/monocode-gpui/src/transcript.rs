@@ -5366,10 +5366,24 @@ impl TranscriptView {
                                 div()
                                     .when(clamp, |d| d.line_clamp(4).text_ellipsis())
                                     .child({
+                                        let pr_refs =
+                                            monocode_core::user_links::find_pr_references(&text);
+                                        let base_highlights: Vec<_> = pr_refs
+                                            .iter()
+                                            .map(|pr| {
+                                                (
+                                                    pr.range.clone(),
+                                                    gpui::HighlightStyle {
+                                                        color: Some(accent_color()),
+                                                        ..Default::default()
+                                                    },
+                                                )
+                                            })
+                                            .collect();
                                         let styled = gpui::StyledText::new(text.clone())
                                             .with_highlights(markdown::mark_styles(
                                                 &text,
-                                                vec![],
+                                                base_highlights,
                                                 self.search_match
                                                     .as_ref()
                                                     .map_or("", |(_, q)| q.as_str()),
@@ -5378,10 +5392,104 @@ impl TranscriptView {
                                                 ),
                                             ));
                                         let layout = styled.layout().clone();
-                                        let child = styled.into_any_element();
-                                        if let Some(selection) =
-                                            self.text_selection(row.key, message_start, false, cx)
-                                        {
+                                        let selection =
+                                            self.text_selection(row.key, message_start, false, cx);
+                                        let child = if pr_refs.is_empty() {
+                                            styled.into_any_element()
+                                        } else {
+                                            let ranges: Vec<_> =
+                                                pr_refs.iter().map(|pr| pr.range.clone()).collect();
+                                            let clicked_ranges = ranges.clone();
+                                            let menu_ranges = ranges.clone();
+                                            let clicked_refs = pr_refs.clone();
+                                            let clicked_layout = layout.clone();
+                                            let menu_layout = layout.clone();
+                                            let clicked_selection = selection.clone();
+                                            let id = SharedString::from(format!(
+                                                "user-pr-{}-{}",
+                                                row.key.0, row.key.1
+                                            ));
+                                            let text_id = SharedString::from(format!("{id}-text"));
+                                            div()
+                                                .id(id)
+                                                .child(
+                                                    gpui::InteractiveText::new(text_id, styled)
+                                                        .on_click(ranges, |_, _, _| {}),
+                                                )
+                                                .on_click(move |event, window, cx| {
+                                                    if !markdown::activate_link(
+                                                        event,
+                                                        clicked_selection.as_ref(),
+                                                    ) {
+                                                        return;
+                                                    }
+                                                    let Ok(byte) = clicked_layout
+                                                        .index_for_position(event.position())
+                                                    else {
+                                                        return;
+                                                    };
+                                                    if let Some(ix) = clicked_ranges
+                                                        .iter()
+                                                        .position(|range| range.contains(&byte))
+                                                    {
+                                                        if let gpui::ClickEvent::Mouse(mouse) =
+                                                            event
+                                                        {
+                                                            let Ok(down) = clicked_layout
+                                                                .index_for_position(
+                                                                    mouse.down.position,
+                                                                )
+                                                            else {
+                                                                return;
+                                                            };
+                                                            if !clicked_ranges[ix].contains(&down) {
+                                                                return;
+                                                            }
+                                                        }
+                                                        let pr = &clicked_refs[ix];
+                                                        let external = event.modifiers().platform
+                                                            || event.modifiers().control;
+                                                        window.dispatch_action(
+                                                            Box::new(crate::inbox::OpenWorkItem {
+                                                                repo: pr.repo.clone(),
+                                                                kind: None,
+                                                                number: pr.number as i64,
+                                                                url: None,
+                                                                external,
+                                                            }),
+                                                            cx,
+                                                        );
+                                                    }
+                                                })
+                                                .on_mouse_down(
+                                                    gpui::MouseButton::Right,
+                                                    move |event, window, cx| {
+                                                        if let Ok(byte) = menu_layout
+                                                            .index_for_position(event.position)
+                                                            && let Some(ix) = menu_ranges
+                                                                .iter()
+                                                                .position(|range| {
+                                                                    range.contains(&byte)
+                                                                })
+                                                        {
+                                                            let pr = &pr_refs[ix];
+                                                            let uri = monocode_core::user_links::monocode_pr_uri(
+                                                                pr.repo.as_deref(),
+                                                                pr.number,
+                                                            );
+                                                            markdown::link_menu(
+                                                                &uri,
+                                                                event.position,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            cx.stop_propagation();
+                                                        }
+                                                    },
+                                                )
+                                                .into_any_element()
+                                        };
+                                        if let Some(selection) = selection {
                                             selection.wrap(text.clone(), layout, child)
                                         } else {
                                             child

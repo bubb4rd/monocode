@@ -993,6 +993,136 @@ pub fn github_work_item_details(
         number,
     )?)
 }
+/// Parse a GitHub `owner/repo` slug from an HTTPS, SSH, or SCP-style git remote URL.
+pub fn parse_github_remote_url(remote: &str) -> Option<String> {
+    let trimmed = remote.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path: String = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest.to_owned()
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map(|(_, after)| after).unwrap_or(rest);
+        let (host, path) = rest.split_once('/')?;
+        let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+        if host != "github.com" {
+            return None;
+        }
+        path.to_owned()
+    } else if trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("git://")
+    {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        let host = parsed
+            .host_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        if host != "github.com" {
+            return None;
+        }
+        parsed.path().trim_start_matches('/').to_owned()
+    } else {
+        return None;
+    };
+    let clean = path.trim_matches('/').trim_end_matches(".git");
+    let mut parts = clean.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// Resolve the GitHub `owner/repo` slug for a local checkout path, preferring
+/// local `git remote` inspection (with caching) before falling back to `gh`.
+pub fn github_repo_for_path(cwd: &Path) -> Option<String> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, String>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    let root = crate::scm::expand_home(cwd);
+    if !root.is_dir() {
+        return None;
+    }
+    let cache_key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    if let Ok(cache) = CACHE.lock() {
+        if let Some(repo) = cache.get(&cache_key) {
+            return Some(repo.clone());
+        }
+    }
+    let resolved = resolve_github_repo_from_git(&root).or_else(|| {
+        github::git_github_repositories_for(&root)
+            .ok()
+            .and_then(|repos| repos.into_iter().next())
+    });
+    if let Some(repo) = &resolved {
+        if let Ok(mut cache) = CACHE.lock() {
+            cache.insert(cache_key, repo.clone());
+        }
+    }
+    resolved
+}
+
+fn resolve_github_repo_from_git(root: &Path) -> Option<String> {
+    for remote in ["origin", "upstream"] {
+        if let Ok(url) = run_git(root, &["remote", "get-url", remote]) {
+            if let Some(repo) = parse_github_remote_url(&url) {
+                return Some(repo);
+            }
+        }
+    }
+    if let Ok(remotes) = run_git(root, &["remote"]) {
+        for remote in remotes.lines().map(str::trim).filter(|r| !r.is_empty()) {
+            if remote == "origin" || remote == "upstream" {
+                continue;
+            }
+            if let Ok(url) = run_git(root, &["remote", "get-url", remote]) {
+                if let Some(repo) = parse_github_remote_url(&url) {
+                    return Some(repo);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a GitHub pull request or issue by number. If `preferred_kind` is not
+/// specified, tries `"pr"` first and falls back to `"issue"`.
+pub fn resolve_github_work_item(
+    cwd: &Path,
+    repo: &str,
+    preferred_kind: Option<&str>,
+    number: i64,
+) -> Result<Item, String> {
+    let project_path = if cwd.as_os_str().is_empty() {
+        String::new()
+    } else {
+        cwd.to_string_lossy().into_owned()
+    };
+    let kinds: &[&str] = match preferred_kind {
+        Some("issue") => &["issue", "pr"],
+        Some("pr") => &["pr", "issue"],
+        _ => &["pr", "issue"],
+    };
+    let mut last_err = None;
+    for kind in kinds {
+        match github_work_item(cwd, repo, kind, number) {
+            Ok(mut item) => {
+                item.provider = "github".into();
+                if item.project_path.is_empty() {
+                    item.project_path = project_path;
+                }
+                return Ok(item);
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| format!("Could not load {repo}#{number}")))
+}
+
 fn gh_root(cwd: &Path) -> PathBuf {
     let cwd = crate::scm::expand_home(cwd);
     if cwd.is_dir() {
@@ -1158,6 +1288,29 @@ mod notification_tests {
                     .iter()
                     .any(|(project, repo)| *project == owner && repo == "Acme/App"),
                 "from {cwd:?}: {checkouts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_github_remote_urls() {
+        for (remote, expected) in [
+            ("https://github.com/acme/app.git", Some("acme/app")),
+            ("https://github.com/acme/app", Some("acme/app")),
+            ("https://www.github.com/acme/app/", Some("acme/app")),
+            ("git@github.com:acme/app.git", Some("acme/app")),
+            ("ssh://git@github.com/acme/app.git", Some("acme/app")),
+            ("ssh://git@github.com:22/acme/app", Some("acme/app")),
+            ("git://github.com/acme/app.git", Some("acme/app")),
+            ("https://gitlab.com/acme/app.git", None),
+            ("git@gitlab.com:acme/app.git", None),
+            ("https://github.com/acme/app/extra", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                parse_github_remote_url(remote).as_deref(),
+                expected,
+                "for remote: {remote}"
             );
         }
     }

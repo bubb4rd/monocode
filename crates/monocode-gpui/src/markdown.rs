@@ -32,7 +32,7 @@ pub(crate) fn link_menu(url: &str, position: Point<Pixels>, window: &mut Window,
     );
 }
 
-fn activate_link(event: &ClickEvent, selection: Option<&TextSelection>) -> bool {
+pub(crate) fn activate_link(event: &ClickEvent, selection: Option<&TextSelection>) -> bool {
     event.click_count() == 1
         && !event.modifiers().shift
         && !selection.is_some_and(TextSelection::has_selection)
@@ -185,6 +185,9 @@ pub(crate) struct MarkdownRow {
 pub(crate) fn rows(block: &Block) -> Vec<MarkdownRow> {
     let mut rows = Vec::new();
     flatten(block, 0, 0, None, &mut rows);
+    for row in &mut rows {
+        link_pr_references(row);
+    }
     rows
 }
 fn flatten(
@@ -471,7 +474,8 @@ fn inline_selected(
                         return;
                     }
                 }
-                open_link(&clicked_urls[ix], window, cx);
+                let external = event.modifiers().platform || event.modifiers().control;
+                open_link(&clicked_urls[ix], external, window, cx);
             }
         })
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -549,7 +553,9 @@ fn rich_inline(
                             .hover(|s| s.bg(content(0.13)))
                             .on_click(move |event, window, cx| {
                                 if activate_link(event, clicked_selection.as_ref()) {
-                                    open_link(&path, window, cx)
+                                    let external =
+                                        event.modifiers().platform || event.modifiers().control;
+                                    open_link(&path, external, window, cx)
                                 }
                             })
                             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -632,7 +638,9 @@ fn rich_inline(
                             if let Some(url) = &link
                                 && activate_link(event, clicked_selection.as_ref())
                             {
-                                open_link(url, window, cx);
+                                let external =
+                                    event.modifiers().platform || event.modifiers().control;
+                                open_link(url, external, window, cx);
                             }
                         })
                         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -702,7 +710,91 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
     }
 }
 
-fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+fn link_pr_references(row: &mut MarkdownRow) {
+    fn link_runs(runs: &mut Vec<InlineRun>) {
+        if !runs
+            .iter()
+            .any(|run| !run.style.code && run.style.link.is_none() && run.text.contains('#'))
+        {
+            return;
+        }
+        let mut out = Vec::with_capacity(runs.len());
+        for run in runs.drain(..) {
+            if run.style.code || run.style.link.is_some() || !run.text.contains('#') {
+                out.push(run);
+                continue;
+            }
+            let refs = monocode_core::user_links::find_pr_references(&run.text);
+            if refs.is_empty() {
+                out.push(run);
+                continue;
+            }
+            let mut cursor = 0;
+            for pr in refs {
+                if pr.range.start > cursor {
+                    out.push(InlineRun {
+                        text: run.text[cursor..pr.range.start].to_owned(),
+                        style: run.style.clone(),
+                    });
+                }
+                let mut linked_style = run.style.clone();
+                linked_style.link = Some(monocode_core::user_links::monocode_pr_uri(
+                    pr.repo.as_deref(),
+                    pr.number,
+                ));
+                out.push(InlineRun {
+                    text: run.text[pr.range.clone()].to_owned(),
+                    style: linked_style,
+                });
+                cursor = pr.range.end;
+            }
+            if cursor < run.text.len() {
+                out.push(InlineRun {
+                    text: run.text[cursor..].to_owned(),
+                    style: run.style.clone(),
+                });
+            }
+        }
+        *runs = out;
+    }
+    match &mut row.part {
+        Part::Text { runs, .. } => link_runs(runs),
+        Part::Table { cells, .. } => {
+            for runs in cells.iter_mut().flatten() {
+                link_runs(runs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn open_link(url: &str, external: bool, window: &mut Window, cx: &mut App) {
+    if let Some((repo, number)) = monocode_core::user_links::parse_monocode_pr_uri(url) {
+        window.dispatch_action(
+            Box::new(crate::inbox::OpenWorkItem {
+                repo,
+                kind: None,
+                number: number as i64,
+                url: None,
+                external,
+            }),
+            cx,
+        );
+        return;
+    }
+    if let Some(work) = monocode_core::user_links::parse_github_url(url) {
+        window.dispatch_action(
+            Box::new(crate::inbox::OpenWorkItem {
+                repo: Some(work.repo),
+                kind: Some(work.kind.into()),
+                number: work.number as i64,
+                url: Some(url.into()),
+                external,
+            }),
+            cx,
+        );
+        return;
+    }
     if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
         cx.open_url(url);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
@@ -1074,6 +1166,50 @@ mod file_link_tests {
             Some("/project/docs/src/lib.rs")
         );
         assert_eq!(runs[2].style.link.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn rows_link_pr_references_and_skip_code_and_existing_links() {
+        let runs = vec![
+            InlineRun {
+                text: "See #5 and acme/mono#42 (ignore #fff)".into(),
+                style: InlineStyle::default(),
+            },
+            InlineRun {
+                text: "#9".into(),
+                style: InlineStyle {
+                    code: true,
+                    ..Default::default()
+                },
+            },
+            InlineRun {
+                text: "PR #10".into(),
+                style: InlineStyle {
+                    link: Some("https://example.com/10".into()),
+                    ..Default::default()
+                },
+            },
+        ];
+        let row = rows(&Block::Paragraph { runs }).remove(0);
+        let Part::Text { runs, .. } = row.part else {
+            panic!()
+        };
+        let linked: Vec<_> = runs
+            .iter()
+            .filter_map(|run| Some((run.text.as_str(), run.style.link.as_deref()?)))
+            .collect();
+        assert_eq!(
+            linked,
+            vec![
+                ("#5", "monocode-pr://ref/5"),
+                ("acme/mono#42", "monocode-pr://repo/acme/mono/42"),
+                ("PR #10", "https://example.com/10"),
+            ]
+        );
+        assert!(
+            runs.iter()
+                .any(|run| run.style.code && run.text == "#9" && run.style.link.is_none())
+        );
     }
 }
 
