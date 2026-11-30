@@ -54,8 +54,12 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
     let settings = &request.settings;
     match request.kind {
         Kind::Antigravity => {
-            if cfg!(target_os = "linux") {
-                command.arg("--uid=");
+            if is_legacy_antigravity_par(&request.binary) {
+                if cfg!(target_os = "linux") {
+                    command.arg("--uid=");
+                }
+            } else {
+                command.arg("acp");
             }
         }
         Kind::Grok => {
@@ -396,18 +400,9 @@ impl Protocol {
         let kind = self.request.kind;
         let settings = &self.request.settings;
         let planning = settings.plan || settings.access == AccessMode::ReadOnly;
+        let modes = setup["modes"]["availableModes"].as_array();
         let mode = match kind {
-            Kind::Antigravity => {
-                if planning {
-                    "default"
-                } else {
-                    match settings.access {
-                        AccessMode::FullAccess => "yolo",
-                        AccessMode::AutoAcceptEdits => "auto_edit",
-                        _ => "default",
-                    }
-                }
-            }
+            Kind::Antigravity => antigravity_mode(modes, settings.access, planning),
             Kind::Hermes => {
                 if planning {
                     "default"
@@ -449,7 +444,6 @@ impl Protocol {
             Kind::Cursor => "",
             _ => "",
         };
-        let modes = setup["modes"]["availableModes"].as_array();
         if !mode.is_empty()
             && (modes.is_some_and(|modes| modes.iter().any(|m| m["id"] == mode))
                 || matches!(
@@ -1345,6 +1339,39 @@ fn nearest_effort(value: &str, choices: &[String]) -> Option<String> {
         .filter(|(_, effort)| choices.iter().any(|choice| choice == **effort))
         .min_by_key(|(index, _)| index.abs_diff(requested))
         .map(|(_, effort)| (*effort).into())
+}
+
+fn antigravity_mode(
+    available: Option<&Vec<Value>>,
+    access: AccessMode,
+    planning: bool,
+) -> &'static str {
+    let candidates: &[&str] = if planning {
+        &["plan", "default"]
+    } else {
+        match access {
+            AccessMode::FullAccess => &["yolo", "auto", "default"],
+            AccessMode::Auto => &["auto", "default"],
+            AccessMode::AutoAcceptEdits => &["accept-edits", "auto_edit", "default"],
+            _ => &["default"],
+        }
+    };
+    if let Some(modes) = available.filter(|modes| !modes.is_empty()) {
+        for candidate in candidates {
+            if modes.iter().any(|m| m["id"] == *candidate) {
+                return candidate;
+            }
+        }
+    }
+    if planning {
+        "default"
+    } else {
+        match access {
+            AccessMode::FullAccess => "yolo",
+            AccessMode::AutoAcceptEdits => "auto_edit",
+            _ => "default",
+        }
+    }
 }
 
 fn background_dispatch(update: &Value) -> Option<BackgroundDispatch> {
@@ -2254,5 +2281,96 @@ mod tests {
                 antigravity_options("gemini-4-neon", "high")
             );
         }
+    }
+    #[test]
+    fn antigravity_configure_uses_acp_for_agy_and_legacy_args_for_par() {
+        let mut agy_req = protocol(Kind::Antigravity).request;
+        agy_req.binary = PathBuf::from("/Users/test/.local/bin/agy");
+        let mut agy_cmd = Command::new(&agy_req.binary);
+        configure(&mut agy_cmd, &agy_req).unwrap();
+        let agy_args: Vec<_> = agy_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(agy_args, vec!["acp"]);
+
+        let mut par_req = protocol(Kind::Antigravity).request;
+        par_req.binary = PathBuf::from("/Users/test/.local/bin/agy_acp_server.par");
+        let mut par_cmd = Command::new(&par_req.binary);
+        configure(&mut par_cmd, &par_req).unwrap();
+        let par_args: Vec<_> = par_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(target_os = "linux") {
+            assert_eq!(par_args, vec!["--uid="]);
+        } else {
+            assert!(par_args.is_empty());
+        }
+    }
+    #[test]
+    fn antigravity_modes_adapt_to_advertised_server_modes() {
+        let modern = json!([
+            {"id": "default"},
+            {"id": "accept-edits"},
+            {"id": "auto"},
+            {"id": "plan"},
+        ]);
+        let modern = modern.as_array();
+        assert_eq!(
+            antigravity_mode(modern, AccessMode::Supervised, false),
+            "default"
+        );
+        assert_eq!(
+            antigravity_mode(modern, AccessMode::AutoAcceptEdits, false),
+            "accept-edits"
+        );
+        assert_eq!(antigravity_mode(modern, AccessMode::Auto, false), "auto");
+        assert_eq!(
+            antigravity_mode(modern, AccessMode::FullAccess, false),
+            "auto"
+        );
+        assert_eq!(
+            antigravity_mode(modern, AccessMode::FullAccess, true),
+            "plan"
+        );
+        assert_eq!(antigravity_mode(modern, AccessMode::ReadOnly, true), "plan");
+
+        let legacy = json!([
+            {"id": "default"},
+            {"id": "auto_edit"},
+            {"id": "yolo"},
+        ]);
+        let legacy = legacy.as_array();
+        assert_eq!(
+            antigravity_mode(legacy, AccessMode::Supervised, false),
+            "default"
+        );
+        assert_eq!(
+            antigravity_mode(legacy, AccessMode::AutoAcceptEdits, false),
+            "auto_edit"
+        );
+        assert_eq!(antigravity_mode(legacy, AccessMode::Auto, false), "default");
+        assert_eq!(
+            antigravity_mode(legacy, AccessMode::FullAccess, false),
+            "yolo"
+        );
+        assert_eq!(
+            antigravity_mode(legacy, AccessMode::FullAccess, true),
+            "default"
+        );
+
+        assert_eq!(
+            antigravity_mode(None, AccessMode::FullAccess, false),
+            "yolo"
+        );
+        assert_eq!(
+            antigravity_mode(None, AccessMode::AutoAcceptEdits, false),
+            "auto_edit"
+        );
+        assert_eq!(
+            antigravity_mode(None, AccessMode::FullAccess, true),
+            "default"
+        );
     }
 }

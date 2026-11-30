@@ -139,6 +139,16 @@ fn codex_error(error: &Value, fallback: &str) -> String {
     }
 }
 
+pub(crate) fn is_legacy_antigravity_par(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("agy_acp_server.par"))
+}
+
+pub(crate) fn matches_binary(kind: Kind, path: &Path) -> bool {
+    discovery::matches(kind, path)
+}
+
 /// GUI apps may not inherit the login shell PATH. Try the same common user and
 /// system install locations as harness.rs, plus Claude's versioned native install.
 /// An explicit override wins and errors at launch rather than silently falling back.
@@ -213,6 +223,21 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
             .filter_map(|p| p.parent().map(|dir| dir.join(alias)))
             .collect();
         candidates.extend(paths);
+    }
+    #[cfg(not(windows))]
+    if kind == Kind::Antigravity {
+        // Prefer `agy` (`agy acp`), but keep the legacy `.par` ACP server as a
+        // fallback for older installations.
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            candidates.push(home.join(".local/bin/agy_acp_server.par"));
+            candidates.push(home.join(".local/share/agy-acp/agy_acp_server.par"));
+        }
+        let legacy: Vec<_> = candidates
+            .iter()
+            .filter_map(|p| p.parent().map(|dir| dir.join("agy_acp_server.par")))
+            .collect();
+        candidates.extend(legacy);
     }
     candidates.into_iter().find_map(|p| {
         #[cfg(windows)]
@@ -1570,11 +1595,13 @@ fn run_operation(
         _ => acp::configure(&mut command, &request)?,
     }
     command
-        .current_dir(if request.kind == Kind::Antigravity {
-            request.binary.parent().unwrap_or(&request.cwd)
-        } else {
-            &request.cwd
-        })
+        .current_dir(
+            if request.kind == Kind::Antigravity && is_legacy_antigravity_par(&request.binary) {
+                request.binary.parent().unwrap_or(&request.cwd)
+            } else {
+                &request.cwd
+            },
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
