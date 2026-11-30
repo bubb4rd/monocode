@@ -14,6 +14,7 @@ const IDENTITY_FIELDS: &[&str] = &[
     "showStartedSessionsInSidebar",
     "useSidebarFolders",
     "background",
+    "pinned",
 ];
 
 impl Roster {
@@ -22,6 +23,11 @@ impl Roster {
         store: &Store,
         preferences: &DesktopPreferences,
     ) -> Result<(), String> {
+        if self.desktop_source.is_none()
+            && preferences.get("monocode:mono-others-collapsed") == Some("true")
+        {
+            self.others_collapsed = true;
+        }
         let Some(raw) = preferences.get("monocode:mono-roster") else {
             return Ok(());
         };
@@ -111,6 +117,7 @@ impl Roster {
             });
         }
         self.monos = merged;
+        self.partition_order();
         self.desktop_source = Some(source);
         Ok(())
     }
@@ -169,6 +176,10 @@ fn desktop_mono(store: &Store, value: &Value, backgrounds: Option<&Value>) -> Op
             .unwrap_or(false),
         use_sidebar_folders: value
             .get("useSidebarFolders")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        pinned: value
+            .get("pinned")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         background,
@@ -354,5 +365,54 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["two", "one", "three"]
         );
+    }
+
+    #[test]
+    fn desktop_pins_and_others_collapsed_reconcile_and_preserve_native_overrides() {
+        let store = Store::open_monocode(Path::new(":memory:")).unwrap();
+        let initial_prefs = DesktopPreferences::from_values(&[
+            (
+                "monocode:mono-roster",
+                json!([
+                    { "id": "alpha", "name": "Alpha", "projects": ["/a"] },
+                    { "id": "beta", "name": "Beta", "pinned": true, "projects": ["/b"] }
+                ]),
+            ),
+            ("monocode:mono-others-collapsed", json!(true)),
+        ]);
+        let mut roster = Roster::default();
+        roster.reconcile_desktop(&store, &initial_prefs).unwrap();
+        assert!(roster.others_collapsed);
+        assert_eq!(
+            roster
+                .monos
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["beta", "alpha"]
+        );
+        assert!(roster.get("beta").unwrap().pinned);
+        assert!(!roster.get("alpha").unwrap().pinned);
+
+        // Native unpins beta, pins alpha, and opens Others.
+        roster.set_pinned("beta", false);
+        roster.set_pinned("alpha", true);
+        roster.set_others_collapsed(false);
+
+        // Subsequent desktop reconciliation preserves native overrides and project access.
+        roster.reconcile_desktop(&store, &initial_prefs).unwrap();
+        assert!(!roster.others_collapsed);
+        assert!(roster.get("alpha").unwrap().pinned);
+        assert!(!roster.get("beta").unwrap().pinned);
+        assert_eq!(
+            roster
+                .monos
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+        assert_eq!(roster.get("alpha").unwrap().projects, vec!["/a"]);
+        assert_eq!(roster.get("beta").unwrap().projects, vec!["/b"]);
     }
 }

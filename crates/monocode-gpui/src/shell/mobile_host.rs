@@ -572,6 +572,7 @@ impl Shell {
                         "name": mono.label(),
                         "mascot": mono.mascot,
                         "color": hex(mono.color),
+                        "pinned": mono.pinned,
                         "projectIds": mono.projects.iter().map(|p| project_id(p)).collect::<Vec<_>>(),
                         "unread": 0,
                         "status": "idle",

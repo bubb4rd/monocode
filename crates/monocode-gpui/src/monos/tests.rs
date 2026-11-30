@@ -3614,3 +3614,275 @@ fn choices_custom_reply_and_mono_proposal_name_taken_hint_render(cx: &mut TestAp
         "colliding proposal name should render actionable Edit-to-rename hint"
     );
 }
+
+#[gpui::test]
+fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let other_project = format!("{}-other", s.project);
+    let m1 = s.id.clone();
+
+    let (m2, m3, m4) = s
+        .window
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.create(vec![s.project.clone()], window, cx);
+                let m2 = m.active.clone().unwrap();
+                m.create(vec![other_project.clone()], window, cx);
+                let m3 = m.active.clone().unwrap();
+                m.create(vec![s.project.clone()], window, cx);
+                let m4 = m.active.clone().unwrap();
+                m.settings = None;
+                m.close(cx);
+                (m2, m3, m4)
+            })
+        })
+        .unwrap();
+
+    let row = |id: &str| -> &'static str { Box::leak(format!("mono-rail-{id}").into_boxed_str()) };
+    let r1 = row(&m1);
+    let r2 = row(&m2);
+    let r3 = row(&m3);
+    let r4 = row(&m4);
+
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(900.)));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // Focused mode, 0 pinned: Others toggle is still shown (expanded by default),
+    // and only Monos assigned to the active project appear.
+    assert!(visual.debug_bounds("mono-rail-others-toggle").is_some());
+    assert!(visual.debug_bounds(r1).is_some());
+    assert!(visual.debug_bounds(r2).is_some());
+    assert!(visual.debug_bounds(r4).is_some());
+    assert!(
+        visual.debug_bounds(r3).is_none(),
+        "unassigned Mono must not appear in Focused mode"
+    );
+
+    // Pin an unassigned Mono (m3) and an assigned Mono (m2).
+    // m3 stays excluded from Focused for s.project; m2 moves above m1 and m4.
+    s.window
+        .update(visual, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.set_pinned(&m3, true, cx);
+                m.set_pinned(&m2, true, cx);
+                m.chats[&m1].update(cx, |chat, cx| {
+                    chat.mono_post("assistant", "Unread update from m1".into(), cx)
+                        .unwrap();
+                    chat.busy = true;
+                });
+                m.chats[&m4].update(cx, |chat, cx| {
+                    chat.settings.usage_limit = Some(Default::default());
+                    cx.notify();
+                });
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(
+        visual.debug_bounds(r3).is_none(),
+        "pinning a Mono must not show it in Focused projects it is not assigned to"
+    );
+    let b2 = visual.debug_bounds(r2).expect("pinned m2 visible");
+    let b1 = visual.debug_bounds(r1).expect("unpinned m1 visible");
+    assert!(
+        b2.top() < b1.top(),
+        "pinned Mono must stay above Others in Focused mode"
+    );
+
+    // Collapse Others via click: unpinned rows hide, pinned stays visible, and
+    // working / needs-you / unread indicators surface on the collapsed toggle.
+    let toggle = visual
+        .debug_bounds("mono-rail-others-toggle")
+        .expect("Others toggle visible in Focused mode");
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(visual.debug_bounds(r2).is_some());
+    assert!(visual.debug_bounds(r1).is_none());
+    assert!(visual.debug_bounds(r4).is_none());
+    assert!(visual.debug_bounds("mono-rail-others-working").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
+
+    // Persistence check: pins, order, and others_collapsed survive restart.
+    {
+        let db = locked(&s.store).unwrap();
+        let reloaded = Roster::load(&db).unwrap();
+        assert!(reloaded.others_collapsed);
+        assert!(reloaded.get(&m2).unwrap().pinned);
+        assert!(reloaded.get(&m3).unwrap().pinned);
+        assert!(!reloaded.get(&m1).unwrap().pinned);
+        assert!(!reloaded.get(&m4).unwrap().pinned);
+    }
+
+    // Classic mode (expanded project rail): global pinned list (m3 & m2) visible,
+    // Others still collapsed with all three status indicators.
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.workspace.classic_layout = true;
+            shell.workspace.project_rail_open = true;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(visual.debug_bounds(r3).is_some());
+    assert!(visual.debug_bounds(r2).is_some());
+    assert!(visual.debug_bounds(r1).is_none());
+    assert!(visual.debug_bounds(r4).is_none());
+    assert!(visual.debug_bounds("mono-rail-others-working").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
+
+    // Expand Others in Classic mode -> unpinned rows appear below pinned rows.
+    let classic_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    visual.simulate_click(classic_toggle.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(r1).is_some());
+    assert!(visual.debug_bounds(r4).is_some());
+    assert!(
+        visual.debug_bounds(r2).unwrap().top() < visual.debug_bounds(r1).unwrap().top(),
+        "pinned Monos stay above Others in Classic mode"
+    );
+
+    // Re-collapse and switch to the compact icon rail with Monos pinned to the icon rail.
+    let classic_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    visual.simulate_click(classic_toggle.center(), Default::default());
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.workspace.classic_layout = true;
+            shell.workspace.project_rail_open = false;
+            shell.workspace.preferences.rail_monos_pinned = true;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(visual.debug_bounds(r3).is_some());
+    assert!(visual.debug_bounds(r2).is_some());
+    assert!(visual.debug_bounds(r1).is_none());
+    assert!(visual.debug_bounds(r4).is_none());
+    assert!(visual.debug_bounds("mono-rail-others-toggle").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-working").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
+    assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
+
+    // Expand Others from the icon rail -> unpinned Monos appear in the icon rail.
+    let compact_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    visual.simulate_click(compact_toggle.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(r1).is_some());
+    assert!(visual.debug_bounds(r4).is_some());
+
+    // Project access was never modified by pinning, unpinning, or collapsing.
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.roster.get(&m1).unwrap().projects, vec![s.project.clone()]);
+        assert_eq!(m.roster.get(&m2).unwrap().projects, vec![s.project.clone()]);
+        assert_eq!(
+            m.roster.get(&m3).unwrap().projects,
+            vec![other_project.clone()]
+        );
+        assert_eq!(m.roster.get(&m4).unwrap().projects, vec![s.project.clone()]);
+    });
+}
+
+#[gpui::test]
+fn rail_reorder_keeps_pinned_on_top_and_preserves_project_access(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let project_b = format!("{}-b", s.project);
+    let p1 = s.id.clone();
+
+    let (p2, u1, u2) = s
+        .window
+        .update(cx, |shell, window, cx| {
+            shell.workspace.classic_layout = true;
+            shell.workspace.project_rail_open = true;
+            cx.notify();
+            s.manager.update(cx, |m, cx| {
+                m.create(vec![s.project.clone(), project_b.clone()], window, cx);
+                let p2 = m.active.clone().unwrap();
+                m.create(vec![project_b.clone()], window, cx);
+                let u1 = m.active.clone().unwrap();
+                m.create(vec![s.project.clone()], window, cx);
+                let u2 = m.active.clone().unwrap();
+                m.set_pinned(&p1, true, cx);
+                m.set_pinned(&p2, true, cx);
+                m.settings = None;
+                m.close(cx);
+                (p2, u1, u2)
+            })
+        })
+        .unwrap();
+
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(900.)));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let ids = |m: &Monos| -> Vec<String> { m.roster.monos.iter().map(|m| m.id.clone()).collect() };
+    let drag_onto = |from: &str, onto: &str, visual: &mut gpui::VisualTestContext| {
+        s.window
+            .update(visual, |_, _, cx| {
+                s.manager.update(cx, |m, cx| {
+                    m.drag = Some((
+                        from.to_owned(),
+                        gpui::Point::default(),
+                        Some(onto.to_owned()),
+                    ));
+                    m.skip_click = true;
+                    m.finish_reorder(cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    };
+
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(ids(m), vec![p1.clone(), p2.clone(), u1.clone(), u2.clone()]);
+    });
+
+    // Reorder within pinned.
+    drag_onto(&p1, &p2, visual);
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(ids(m), vec![p2.clone(), p1.clone(), u1.clone(), u2.clone()]);
+    });
+
+    // Reorder within Others.
+    drag_onto(&u1, &u2, visual);
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(ids(m), vec![p2.clone(), p1.clone(), u2.clone(), u1.clone()]);
+    });
+
+    // Cross-section drag is ignored so pinned always stays on top.
+    drag_onto(&p2, &u1, visual);
+    drag_onto(&u2, &p1, visual);
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(ids(m), vec![p2.clone(), p1.clone(), u2.clone(), u1.clone()]);
+    });
+
+    let db = locked(&s.store).unwrap();
+    let reloaded = Roster::load(&db).unwrap();
+    let reloaded_ids: Vec<String> = reloaded.monos.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(
+        reloaded_ids,
+        vec![p2.clone(), p1.clone(), u2.clone(), u1.clone()]
+    );
+    assert_eq!(reloaded.get(&p1).unwrap().projects, vec![s.project.clone()]);
+    assert_eq!(
+        reloaded.get(&p2).unwrap().projects,
+        vec![s.project.clone(), project_b.clone()]
+    );
+    assert_eq!(reloaded.get(&u1).unwrap().projects, vec![project_b]);
+    assert_eq!(reloaded.get(&u2).unwrap().projects, vec![s.project.clone()]);
+}

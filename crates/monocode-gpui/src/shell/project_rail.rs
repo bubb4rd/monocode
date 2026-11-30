@@ -693,15 +693,17 @@ impl Shell {
                 tabs.push(tab);
             }
         }
-        let mono_rail =
-            if self.workspace.project_rail_monos_pinned && self.workspace.preferences.monos {
-                self.monos
-                    .clone()
-                    .filter(|m| !m.read(cx).roster.monos.is_empty())
-                    .map(|m| m.update(cx, |m, cx| m.project_navigation_rail(true, cx)))
-            } else {
-                None
-            };
+        let mono_rail = if (self.workspace.preferences.rail_monos_pinned
+            || self.workspace.project_rail_monos_pinned)
+            && self.workspace.preferences.monos
+        {
+            self.monos
+                .clone()
+                .filter(|m| !m.read(cx).roster.monos.is_empty())
+                .map(|m| m.update(cx, |m, cx| m.project_navigation_rail(true, cx)))
+        } else {
+            None
+        };
         let active_mono = self
             .monos
             .as_ref()

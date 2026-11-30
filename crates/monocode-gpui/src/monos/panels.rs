@@ -2118,6 +2118,7 @@ impl Monos {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
+        let pinned = mono.pinned;
         let editor = cx.new(|cx| LookEditor::new(mono, cx));
         let focus = editor.read(cx).name.focus_handle(cx);
         let changed = cx.subscribe(&editor, |this, _, event: &LookChanged, cx| {
@@ -2139,6 +2140,9 @@ impl Monos {
                 vec![
                     MenuItem::Custom(AnyView::from(editor), focus.clone()),
                     MenuItem::Separator,
+                    MenuAction::new("pin", if pinned { "Unpin mono" } else { "Pin mono" })
+                        .icon(if pinned { "pin-off" } else { "pin" })
+                        .into(),
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
@@ -2158,6 +2162,7 @@ impl Monos {
             this.menu = None;
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
+                    "pin" => this.toggle_pin(&target, cx),
                     "background" => this.open_background(&target, w, cx),
                     "delete" => this.delete_mono(&target, w, cx),
                     _ => {}
@@ -2621,12 +2626,33 @@ impl Monos {
         if let Some((id, _, Some(over))) = self.drag.take()
             && self.skip_click
         {
-            let mut ids = self.rail_ids.clone();
+            let Some(dragged_pinned) = self.roster.get(&id).map(|m| m.pinned) else {
+                return;
+            };
+            let Some(over_pinned) = self.roster.get(&over).map(|m| m.pinned) else {
+                return;
+            };
+            if dragged_pinned != over_pinned {
+                return;
+            }
+            let mut ids: Vec<String> = self
+                .rail_ids
+                .iter()
+                .filter(|candidate| {
+                    self.roster
+                        .get(candidate)
+                        .is_some_and(|m| m.pinned == dragged_pinned)
+                })
+                .cloned()
+                .collect();
             if let Some((from, to)) = ids
                 .iter()
                 .position(|s| s == &id)
                 .zip(ids.iter().position(|s| s == &over))
             {
+                if from == to {
+                    return;
+                }
                 let id = ids.remove(from);
                 ids.insert(to, id);
                 self.roster.reorder(&ids);
