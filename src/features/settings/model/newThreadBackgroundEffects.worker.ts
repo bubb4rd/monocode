@@ -62,12 +62,13 @@ function sampleCover(source: Source, x: number, y: number) {
   return source.luma[coverIndex(source, x, y)];
 }
 
-const DITHER_STEPS = 3;
-
-function ign(x: number, y: number) {
-  const v = (0.06711056 * x + 0.00583715 * y) % 1;
-  return (52.9829189 * v) % 1;
-}
+const DITHER_STEPS = 2;
+const BAYER = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
 
 function nonePixels(source: Source) {
   return new Uint8ClampedArray(source.pixels);
@@ -76,24 +77,36 @@ function nonePixels(source: Source) {
 function ditherPixels(source: Source) {
   const { width, height, pixels } = source;
   const output = new Uint8ClampedArray(pixels.length);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * 4;
-      const r = pixels[i];
-      const g = pixels[i + 1];
-      const b = pixels[i + 2];
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const sx = Math.min(x + 1, width - 1);
+      const sy = Math.min(y + 1, height - 1);
+      const base = coverIndex(source, sx, sy) * 4;
+      const r = pixels[base];
+      const g = pixels[base + 1];
+      const b = pixels[base + 2];
+      const a = pixels[base + 3];
       const peak = Math.max(r, g, b);
+      let dr = 0;
+      let dg = 0;
+      let db = 0;
       if (peak > 0) {
+        const thresh = (BAYER[Math.floor(y / 2) % 4][Math.floor(x / 2) % 4] + 0.5) / 16;
         const qPeak = Math.min(
           1,
-          Math.floor((peak / 255) * DITHER_STEPS + ign(x, y)) / DITHER_STEPS,
+          Math.floor((peak / 255) * DITHER_STEPS + thresh) / DITHER_STEPS,
         );
         const gain = (qPeak * 255) / peak;
-        output[i] = Math.round(r * gain);
-        output[i + 1] = Math.round(g * gain);
-        output[i + 2] = Math.round(b * gain);
+        dr = Math.round(r * gain);
+        dg = Math.round(g * gain);
+        db = Math.round(b * gain);
       }
-      output[i + 3] = pixels[i + 3];
+      const color = [dr, dg, db, a] as const;
+      for (let dy = 0; dy < Math.min(2, height - y); dy += 1) {
+        for (let dx = 0; dx < Math.min(2, width - x); dx += 1) {
+          output.set(color, ((y + dy) * width + x + dx) * 4);
+        }
+      }
     }
   }
   return output;

@@ -421,11 +421,13 @@ fn effect_pixels(
             } * scale,
         )
     });
-    const DITHER_STEPS: f32 = 3.;
-    let ign = |x: u32, y: u32| {
-        let v = (0.06711056 * x as f32 + 0.00583715 * y as f32).fract();
-        (52.982_918 * v).fract()
-    };
+    const DITHER_STEPS: f32 = 2.;
+    const BAYER: [[f32; 4]; 4] = [
+        [0., 8., 2., 10.],
+        [12., 4., 14., 6.],
+        [3., 11., 1., 9.],
+        [15., 7., 13., 5.],
+    ];
     const GLYPHS: [[u8; 7]; 10] = [
         [0, 0, 0, 0, 0, 0, 0],
         [0, 0, 0, 0, 0, 4, 0],
@@ -447,15 +449,22 @@ fn effect_pixels(
         match effect {
             Effect::None => {}
             Effect::Dither => {
-                let peak = pixel[0].max(pixel[1]).max(pixel[2]) as f32;
+                let p = sample(x / 2 * 2 + 1, y / 2 * 2 + 1);
+                let peak = p[0].max(p[1]).max(p[2]) as f32;
                 if peak > 0. {
-                    let q_peak = ((peak / 255. * DITHER_STEPS + ign(x, y)).floor() / DITHER_STEPS)
+                    let thresh = (BAYER[(y / 2 % 4) as usize][(x / 2 % 4) as usize] + 0.5) / 16.;
+                    let q_peak = ((peak / 255. * DITHER_STEPS + thresh).floor() / DITHER_STEPS)
                         .clamp(0., 1.);
                     let gain = q_peak * 255. / peak;
                     for c in 0..3 {
-                        pixel[c] = (pixel[c] as f32 * gain).round().min(255.) as u8;
+                        pixel[c] = (p[c] as f32 * gain).round().min(255.) as u8;
                     }
+                } else {
+                    pixel[0] = 0;
+                    pixel[1] = 0;
+                    pixel[2] = 0;
                 }
+                pixel[3] = p[3];
             }
             Effect::Ascii => {
                 let p = sample(x / 6 * 6 + 3, y / 8 * 8 + 4);
@@ -523,23 +532,23 @@ pub fn png_bytes(image: RgbaImage) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     #[test]
-    fn dither_uses_fine_ign_hue_preserving_levels() {
+    fn dither_uses_retro_bayer_2x2_hue_preserving_levels() {
         let source = RgbaImage::from_pixel(9, 9, image::Rgba([130, 180, 210, 127]));
         let result = background_texture(source.clone(), Effect::Dither);
+        let bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
         let mut saw_low = false;
         let mut saw_high = false;
         for (x, y, pixel) in result.enumerate_pixels() {
-            let v = (0.06711056 * x as f32 + 0.00583715 * y as f32).fract();
-            let thresh = (52.982_918 * v).fract();
-            let high = (210. / 255. * 3. + thresh).floor() >= 3.;
+            let thresh = (bayer[(y / 2 % 4) as usize][(x / 2 % 4) as usize] as f32 + 0.5) / 16.;
+            let high = (210. / 255. * 2. + thresh).floor() >= 2.;
             let expected = if high {
                 saw_high = true;
                 [158, 219, 255, 127]
             } else {
                 saw_low = true;
-                [105, 146, 170, 127]
+                [79, 109, 128, 127]
             };
-            assert_eq!(pixel.0, expected, "Fine IGN sample at {x},{y}");
+            assert_eq!(pixel.0, expected, "Retro Bayer sample at {x},{y}");
         }
         assert!(
             saw_low && saw_high,

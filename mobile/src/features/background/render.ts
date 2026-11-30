@@ -51,7 +51,7 @@ export async function prepareImage(uri: string, destination: File) {
 
 /** A render's file. Named for what is baked into it, so older renders, faded
  *  into a screen's colour rather than out to clear, are drawn again. */
-const renderFile = (key: string) => new File(RENDERS, `${key}.ign.clear.png`);
+const renderFile = (key: string) => new File(RENDERS, `${key}.bayer2.clear.png`);
 
 /**
  * The prepared image at `uri` dithered and faded out to clear toward its

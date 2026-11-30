@@ -11,35 +11,49 @@ export type Source = {
 // src/features/settings/model/newThreadBackgroundEffects.worker.ts, so both
 // draw the same artwork alike.
 
-const DITHER_STEPS = 3;
+const DITHER_STEPS = 2;
+const BAYER = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
 
-function ign(x: number, y: number) {
-  const v = (0.06711056 * x + 0.00583715 * y) % 1;
-  return (52.9829189 * v) % 1;
-}
-
-/** The image rebuilt with a fine 1px hue-preserving IGN dither, as RGBA. */
+/** The image rebuilt with a 2×2 hue-preserving 4×4 Bayer dither, as RGBA. */
 export function ditherPixels(source: Source) {
   const { width, height, pixels } = source;
   const output = new Uint8Array(pixels.length);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * 4;
-      const r = pixels[i];
-      const g = pixels[i + 1];
-      const b = pixels[i + 2];
+  const color = new Uint8Array(4);
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const sx = Math.min(x + 1, width - 1);
+      const sy = Math.min(y + 1, height - 1);
+      const base = (sy * width + sx) * 4;
+      const r = pixels[base];
+      const g = pixels[base + 1];
+      const b = pixels[base + 2];
       const peak = Math.max(r, g, b);
       if (peak > 0) {
+        const thresh = (BAYER[Math.floor(y / 2) % 4][Math.floor(x / 2) % 4] + 0.5) / 16;
         const qPeak = Math.min(
           1,
-          Math.floor((peak / 255) * DITHER_STEPS + ign(x, y)) / DITHER_STEPS,
+          Math.floor((peak / 255) * DITHER_STEPS + thresh) / DITHER_STEPS,
         );
         const gain = (qPeak * 255) / peak;
-        output[i] = Math.min(255, Math.round(r * gain));
-        output[i + 1] = Math.min(255, Math.round(g * gain));
-        output[i + 2] = Math.min(255, Math.round(b * gain));
+        color[0] = Math.min(255, Math.round(r * gain));
+        color[1] = Math.min(255, Math.round(g * gain));
+        color[2] = Math.min(255, Math.round(b * gain));
+      } else {
+        color[0] = 0;
+        color[1] = 0;
+        color[2] = 0;
       }
-      output[i + 3] = pixels[i + 3];
+      color[3] = pixels[base + 3];
+      for (let dy = 0; dy < Math.min(2, height - y); dy += 1) {
+        for (let dx = 0; dx < Math.min(2, width - x); dx += 1) {
+          output.set(color, ((y + dy) * width + x + dx) * 4);
+        }
+      }
     }
   }
   return output;

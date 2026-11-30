@@ -260,7 +260,7 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
     let session = render(&mut renderer, false, false, false, 1.);
     assert!(session.get_pixel(35, 70)[3] < plain.get_pixel(35, 70)[3]);
 
-    // Fine IGN dither runs in the shader on a midtone surface without touching corners or fade.
+    // Retro Bayer 2×2 dither runs in the shader on a midtone surface without touching corners or fade.
     let render_midtone = |renderer: &mut MetalRenderer, dither, empty| {
         let mut scene = Scene::default();
         scene.insert_primitive(quad(full, gpui::rgba(0x20408080).into()));
@@ -286,15 +286,23 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
     assert_eq!(dithered.get_pixel(8, 8), base);
     assert_eq!(dithered.get_pixel(35, 190), base);
     let mut distinct = std::collections::HashSet::new();
-    for y in 20..36 {
-        for x in 20..36 {
-            distinct.insert(dithered.get_pixel(x, y).0);
+    for y in (20..36).step_by(2) {
+        for x in (20..36).step_by(2) {
+            let cell = dithered.get_pixel(x, y);
+            assert_eq!(dithered.get_pixel(x + 1, y), cell, "2×2 Bayer cell uniform");
+            assert_eq!(dithered.get_pixel(x, y + 1), cell, "2×2 Bayer cell uniform");
+            assert_eq!(
+                dithered.get_pixel(x + 1, y + 1),
+                cell,
+                "2×2 Bayer cell uniform"
+            );
+            distinct.insert(cell.0);
         }
     }
     assert_eq!(
         distinct.len(),
         2,
-        "Fine IGN dithers a flat midtone across its two adjacent quantized steps"
+        "Retro Bayer dithers a flat midtone across its two adjacent quantized steps"
     );
     let dithered_session = render_midtone(&mut renderer, true, false);
     assert!(dithered_session.get_pixel(35, 70)[3] < dithered.get_pixel(35, 70)[3]);
