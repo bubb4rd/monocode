@@ -4053,7 +4053,10 @@ fn github_check_conclusion_state(value: &str) -> String {
     match value.trim().to_ascii_uppercase().as_str() {
         "SUCCESS" => "pass".into(),
         "FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => "fail".into(),
-        "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "REQUESTED" => "pending".into(),
+        // A required status that has not reported yet is EXPECTED.
+        "QUEUED" | "IN_PROGRESS" | "PENDING" | "WAITING" | "REQUESTED" | "EXPECTED" => {
+            "pending".into()
+        }
         "NEUTRAL" | "SKIPPED" => "skipping".into(),
         "CANCELLED" => "cancel".into(),
         _ => "unknown".into(),
@@ -9165,7 +9168,7 @@ mod tests {
         let states: Vec<&str> = checks.checks.iter().map(|c| c.state.as_str()).collect();
         assert_eq!(
             states,
-            ["skipping", "cancel", "fail", "unknown", "unknown", "pending"]
+            ["skipping", "cancel", "fail", "unknown", "pending", "pending"]
         );
     }
 
