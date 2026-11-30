@@ -339,6 +339,17 @@ impl Snapshot {
             exhausted.iter().filter_map(|w| w.resets_at).max()
         }
     }
+    pub fn tightest_reset(&self, now: i64) -> Option<i64> {
+        self.windows
+            .iter()
+            .filter(|w| w.resets_at.is_none_or(|at| at > now))
+            .max_by(|a, b| {
+                a.used_percent
+                    .clamp(0., 100.)
+                    .total_cmp(&b.used_percent.clamp(0., 100.))
+            })
+            .and_then(|w| w.resets_at)
+    }
 }
 
 pub fn now_ms() -> i64 {

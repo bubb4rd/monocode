@@ -221,7 +221,11 @@ impl Accounts {
             .into_any_element()
     }
 
-    pub(crate) fn settings_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn settings_rows(
+        &mut self,
+        scope: &accounts::Scope,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         for kind in accounts::PROVIDERS {
             let accounts = self.book.list(kind);
@@ -229,12 +233,16 @@ impl Accounts {
             let adding = self.editor.as_ref().is_some_and(|e| {
                 e.kind == kind && e.id.is_none() && e.surface == Surface::Settings
             });
+            let effective_id = self.book.selected_for(kind, scope);
+            let has_override = self.book.override_for(kind, scope).is_some();
+            let multi = accounts::supports_profiles(kind) && count > 1;
+            let reset_scope = scope.clone();
             let header = div()
                 .px_4()
                 .py(px(14.))
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap_2()
                 .child(
                     div()
                         .flex_1()
@@ -274,6 +282,22 @@ impl Accounts {
                                 ),
                         ),
                 )
+                .when(multi && has_override, |d| {
+                    d.child(
+                        secondary_button(
+                            SharedString::from(format!("reset-account-scope-{}", kind.id())),
+                            format!("Use global default for {}", kind.label()),
+                            false,
+                            self.working,
+                        )
+                        .child("Use global")
+                        .when(!self.working, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.clear_scope(kind, reset_scope.clone(), cx);
+                            }))
+                        }),
+                    )
+                })
                 .when(accounts::supports_profiles(kind), |d| {
                     d.child(
                         secondary_button(
@@ -325,20 +349,80 @@ impl Accounts {
                 let org = identity
                     .and_then(|i| i.organization.as_ref().or(i.plan.as_ref()))
                     .cloned();
+                let is_effective = account.id == effective_id;
                 let mut controls = div()
-                    .w(px(96.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap_1();
-                if account.is_default() {
+                if is_effective {
+                    let badge = match scope {
+                        accounts::Scope::Global => "DEFAULT",
+                        accounts::Scope::Project(_) => {
+                            if has_override {
+                                "PROJECT"
+                            } else {
+                                "GLOBAL"
+                            }
+                        }
+                        accounts::Scope::Mono(_) => {
+                            if has_override {
+                                "MONO"
+                            } else {
+                                "GLOBAL"
+                            }
+                        }
+                    };
                     controls = controls.child(
                         div()
                             .mr_1()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(if has_override {
+                                accent(0.16)
+                            } else {
+                                content(0.08)
+                            })
                             .text_size(px(10.))
-                            .text_color(content(0.3))
-                            .child("DEFAULT"),
+                            .text_color(if has_override {
+                                accent(0.95)
+                            } else {
+                                content(0.55)
+                            })
+                            .child(badge),
+                    );
+                } else if multi {
+                    let default_target = id.clone();
+                    let target_scope = scope.clone();
+                    let button_label = match scope {
+                        accounts::Scope::Global => "Set as default",
+                        accounts::Scope::Project(_) => "Use for project",
+                        accounts::Scope::Mono(_) => "Use for mono",
+                    };
+                    controls = controls.child(
+                        secondary_button(
+                            SharedString::from(format!("set-default-{id}-{}", kind.id())),
+                            format!("{button_label}: {}", account.label),
+                            false,
+                            self.working,
+                        )
+                        .mr_1()
+                        .h_6()
+                        .px_2()
+                        .text_size(px(11.))
+                        .child(button_label)
+                        .when(!self.working, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_for_scope(
+                                    kind,
+                                    target_scope.clone(),
+                                    default_target.clone(),
+                                    cx,
+                                );
+                            }))
+                        }),
                     );
                 }
                 controls = controls.child(
@@ -576,11 +660,13 @@ impl Accounts {
                 })),
         )
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn picker(
         &self,
         kind: Kind,
         selected: &str,
         project: &str,
+        mono: Option<(&str, &str)>,
         session: Option<i64>,
         on_back: impl Fn(&mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
@@ -593,6 +679,25 @@ impl Accounts {
             return self.editor_row(cx);
         }
         let now = usage::now_ms();
+        let accounts = self.book.list(kind);
+        let multi = accounts::supports_profiles(kind) && accounts.len() > 1;
+        let default_id = self.book.default_account(kind);
+        let mono_id = mono.map(|(id, _)| id.to_owned());
+        let local_label: SharedString = match mono {
+            Some((_, name)) if !name.trim().is_empty() => SharedString::from(name.to_owned()),
+            Some(_) => SharedString::from("This Mono"),
+            None => SharedString::from("This project"),
+        };
+        let active_scope = match &mono_id {
+            Some(id) => accounts::Scope::Mono(id.clone()),
+            None => accounts::Scope::Project(project.into()),
+        };
+        let local_override = self
+            .book
+            .override_for(kind, &active_scope)
+            .map(str::to_owned);
+        let has_override = local_override.is_some();
+        let apply_global = self.picker_apply_global();
         let mut rows = div()
             .id("provider-account-choices")
             .role(Role::Group)
@@ -601,11 +706,15 @@ impl Accounts {
             .flex()
             .flex_col()
             .gap_1();
-        for (index, account) in self.book.list(kind).into_iter().enumerate() {
+        for (index, account) in accounts.into_iter().enumerate() {
             let status = self.status(kind, &account.id);
             let active = account.id == selected;
+            let is_default = account.id == default_id;
+            let is_local_override = local_override.as_deref() == Some(account.id.as_str());
             let id = account.id.clone();
+            let label = account.label.clone();
             let project = project.to_owned();
+            let row_mono = mono_id.clone();
             let org = self
                 .identities
                 .get(&(kind, id.clone()))
@@ -625,11 +734,22 @@ impl Accounts {
             } else {
                 content(if highlighted { 0.075 } else { 0.035 })
             };
+            let badge = if multi {
+                if !apply_global && is_local_override {
+                    Some(if mono.is_some() { "Mono" } else { "Project" })
+                } else if is_default {
+                    Some("Global")
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("pick-account-{}", id)))
                     .role(Role::MenuItem)
-                    .aria_label(account.label.clone())
+                    .aria_label(label.clone())
                     .px(px(10.))
                     .py_2()
                     .rounded_lg()
@@ -640,7 +760,7 @@ impl Accounts {
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .text_size(px(11.))
                     .text_color(content(if active { 1. } else { 0.7 }))
                     .child(
@@ -654,7 +774,18 @@ impl Accounts {
                                     .items_baseline()
                                     .gap(px(6.))
                                     .min_w_0()
-                                    .child(div().flex_shrink_0().child(account.label))
+                                    .child(div().flex_shrink_0().child(label))
+                                    .children(badge.map(|tag| {
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(accent(0.16))
+                                            .text_size(px(9.))
+                                            .line_height(px(16.))
+                                            .text_color(accent(0.95))
+                                            .child(tag)
+                                    }))
                                     .children(
                                         self.subtitle(kind, &id, cx).map(|d| {
                                             d.text_size(px(10.)).text_color(content(0.35))
@@ -702,10 +833,30 @@ impl Accounts {
                     )
                     .children(active.then(|| icon("check", 14.).text_color(accent(1.))))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.choose(kind, id.clone(), project.clone(), session, cx)
+                        if apply_global {
+                            this.choose_and_set_default(
+                                kind,
+                                id.clone(),
+                                project.clone(),
+                                row_mono.clone(),
+                                session,
+                                cx,
+                            );
+                        } else {
+                            this.choose(
+                                kind,
+                                id.clone(),
+                                project.clone(),
+                                row_mono.clone(),
+                                session,
+                                cx,
+                            );
+                        }
                     })),
             );
         }
+        let reset_project = project.to_owned();
+        let reset_mono = mono_id.clone();
         let list_row = |id: &'static str, label: &'static str, ink: f32| {
             div()
                 .id(id)
@@ -723,6 +874,40 @@ impl Accounts {
                 .cursor_pointer()
                 .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
         };
+        let scope_pill =
+            |id: &'static str, label: SharedString, glyph: &'static str, active: bool| {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .text_size(px(10.))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .cursor_pointer()
+                    .map(|d| {
+                        if active {
+                            d.bg(content(0.12)).text_color(content(0.95))
+                        } else {
+                            d.text_color(content(0.5))
+                                .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
+                        }
+                    })
+                    .child(icon(glyph, 11.))
+                    .child(div().truncate().child(label))
+            };
         div()
             .track_focus(&self.picker_focus)
             .on_key_down(cx.listener(Self::picker_key))
@@ -732,14 +917,89 @@ impl Accounts {
                 format!("{} accounts", kind.label()),
                 on_back,
             ))
+            .when(multi, |d| {
+                d.child(
+                    div()
+                        .id("picker-account-scope")
+                        .mt_2()
+                        .p(px(2.))
+                        .rounded_lg()
+                        .bg(content(0.04))
+                        .border_1()
+                        .border_color(content(0.06))
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            scope_pill(
+                                "picker-scope-local",
+                                local_label.clone(),
+                                if mono.is_some() { "bot" } else { "folder" },
+                                !apply_global,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_picker_apply_global(false, cx);
+                            })),
+                        )
+                        .child(
+                            scope_pill(
+                                "picker-scope-global",
+                                SharedString::from("Global"),
+                                "globe",
+                                apply_global,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_picker_apply_global(true, cx);
+                            })),
+                        ),
+                )
+            })
             .child(
                 div()
-                    .mt_1()
+                    .mt_1p5()
                     .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .text_size(px(10.))
-                    .line_height(px(16.))
+                    .line_height(px(15.))
                     .text_color(content(0.4))
-                    .child("Choosing an account moves the current conversation to it."),
+                    .child(div().flex_1().min_w_0().child(if !multi {
+                        "Choosing an account moves the current conversation to it."
+                    } else if apply_global {
+                        "Moves this chat and sets the global default."
+                    } else if mono.is_some() {
+                        "Moves this Mono and saves it as its default."
+                    } else {
+                        "Moves this chat and saves it for this project."
+                    }))
+                    .when(multi && !apply_global && has_override, |d| {
+                        d.child(
+                            div()
+                                .id("picker-use-global")
+                                .role(Role::Button)
+                                .aria_label("Use global default")
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(content(0.06))
+                                .text_color(content(0.65))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(content(0.12)).text_color(content(1.)))
+                                .child("Use global")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.use_global_default(
+                                        kind,
+                                        reset_project.clone(),
+                                        reset_mono.clone(),
+                                        session,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
             )
             .child(rows)
             .when(accounts::supports_profiles(kind), |d| {

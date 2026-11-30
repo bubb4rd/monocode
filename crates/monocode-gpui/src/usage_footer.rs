@@ -45,6 +45,7 @@ pub(crate) struct UsageFooter {
     kind: Kind,
     key: Key,
     project: String,
+    mono: Option<(String, String)>,
     session: Option<i64>,
     show_accounts: bool,
     confirm_reset: Option<String>,
@@ -63,17 +64,21 @@ pub(crate) struct UsageFooter {
     _clock: gpui::Task<()>,
 }
 impl UsageFooter {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn context(
         &mut self,
         kind: Kind,
         profile: monocode_core::accounts::Profile,
         model: Option<&str>,
         project: String,
+        mono: Option<(String, String)>,
         session: Option<i64>,
         cx: &mut Context<Self>,
     ) {
         let key = Key::new(kind, profile, model);
+        let mono_changed = self.mono != mono;
         self.project = project;
+        self.mono = mono;
         self.session = session;
         if self.key != key {
             self.kind = kind;
@@ -83,6 +88,8 @@ impl UsageFooter {
             self.confirm_reset = None;
             self.cache[index(kind)] = Default::default();
             self.refresh(false, cx);
+            cx.notify();
+        } else if mono_changed {
             cx.notify();
         }
     }
@@ -139,6 +146,7 @@ impl UsageFooter {
             kind,
             key: Key::new(kind, Default::default(), None),
             project: String::new(),
+            mono: None,
             session: None,
             show_accounts: false,
             confirm_reset: None,
@@ -341,6 +349,7 @@ impl UsageFooter {
             let kind = self.kind;
             let selected = self.key.profile.id.clone();
             let project = self.project.clone();
+            let mono = self.mono.clone();
             let session = self.session;
             let weak = cx.weak_entity();
             let picker = center.update(cx, |center, cx| {
@@ -348,6 +357,7 @@ impl UsageFooter {
                     kind,
                     &selected,
                     &project,
+                    mono.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
                     session,
                     move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -632,11 +642,13 @@ impl UsageFooter {
         self.confirm_reset = None;
         self.show_accounts = true;
         if let Some(center) = crate::accounts::get(cx) {
+            let mono_id = self.mono.as_ref().map(|(id, _)| id.clone());
             center.update(cx, |center, cx| {
                 center.open_picker(
                     self.kind,
                     &self.key.profile.id,
                     &self.project,
+                    mono_id,
                     self.session,
                     window,
                     cx,
@@ -731,6 +743,7 @@ impl UsageFooter {
             .suggestion(self.kind, &self.key.profile.id)?;
         let kind = self.kind;
         let project = self.project.clone();
+        let mono_id = self.mono.as_ref().map(|(id, _)| id.clone());
         let session = self.session;
         let (status, exhausted) = {
             let center = center.read(cx);
@@ -802,7 +815,14 @@ impl UsageFooter {
                     .child("Switch")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         center.update(cx, |center, cx| {
-                            center.choose(kind, account.id.clone(), project.clone(), session, cx)
+                            center.choose(
+                                kind,
+                                account.id.clone(),
+                                project.clone(),
+                                mono_id.clone(),
+                                session,
+                                cx,
+                            )
                         });
                     })),
                 )

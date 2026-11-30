@@ -236,17 +236,20 @@ mod tests {
             std::fs::read_to_string(dest.join("abc.jsonl")).unwrap(),
             "{\"turn\":2}\n"
         );
-        assert!(dest
-            .join("abc")
-            .join("subagents")
-            .join("agent-1.jsonl")
-            .is_file());
-        assert!(fixture
-            .to()
-            .join("file-history")
-            .join("abc")
-            .join("v1")
-            .is_file());
+        assert!(
+            dest.join("abc")
+                .join("subagents")
+                .join("agent-1.jsonl")
+                .is_file()
+        );
+        assert!(
+            fixture
+                .to()
+                .join("file-history")
+                .join("abc")
+                .join("v1")
+                .is_file()
+        );
         assert!(!dest.join("other.jsonl").exists());
     }
 
@@ -282,14 +285,17 @@ mod tests {
             .join("2026")
             .join("10")
             .join("08");
-        assert!(day
-            .join("rollout-2026-10-08T10-00-00-root-1.jsonl")
-            .is_file());
-        assert!(day
-            .join("rollout-2026-10-08T10-00-00-base-1.jsonl")
-            .is_file());
-        assert!(!day
-            .join("rollout-2026-10-08T10-00-00-unrelated-1.jsonl")
-            .exists());
+        assert!(
+            day.join("rollout-2026-10-08T10-00-00-root-1.jsonl")
+                .is_file()
+        );
+        assert!(
+            day.join("rollout-2026-10-08T10-00-00-base-1.jsonl")
+                .is_file()
+        );
+        assert!(
+            !day.join("rollout-2026-10-08T10-00-00-unrelated-1.jsonl")
+                .exists()
+        );
     }
 }

@@ -128,10 +128,16 @@ pub(crate) enum AccountEvent {
     Manage,
     Authenticated(Kind, String),
     Removing(Kind, String),
+    ScopeChanged {
+        kind: Kind,
+        scope: accounts::Scope,
+        id: String,
+    },
     Select {
         kind: Kind,
         id: String,
         project: String,
+        mono: Option<String>,
         session: Option<i64>,
     },
 }
@@ -164,7 +170,9 @@ struct SignIn {
 struct Picker {
     kind: Kind,
     project: String,
+    mono: Option<String>,
     session: Option<i64>,
+    apply_global: bool,
     index: usize,
 }
 pub(crate) struct Accounts {
@@ -242,11 +250,13 @@ impl Accounts {
     pub(crate) fn hide_emails(&mut self) {
         self.revealed.clear();
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_picker(
         &mut self,
         kind: Kind,
         selected: &str,
         project: &str,
+        mono: Option<String>,
         session: Option<i64>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -254,7 +264,9 @@ impl Accounts {
         self.picker = Some(Picker {
             kind,
             project: project.into(),
+            mono,
             session,
+            apply_global: false,
             index: self
                 .book
                 .list(kind)
@@ -264,6 +276,17 @@ impl Accounts {
         });
         window.focus(&self.picker_focus, cx);
         cx.notify();
+    }
+    pub(crate) fn picker_apply_global(&self) -> bool {
+        self.picker.as_ref().is_some_and(|p| p.apply_global)
+    }
+    pub(crate) fn set_picker_apply_global(&mut self, global: bool, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.picker
+            && picker.apply_global != global
+        {
+            picker.apply_global = global;
+            cx.notify();
+        }
     }
     fn picker_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.picker else {
@@ -279,10 +302,19 @@ impl Accounts {
             "home" => picker.index = 0,
             "end" => picker.index = rows.len() - 1,
             "enter" | "space" => {
-                let (kind, project, session) =
-                    (picker.kind, picker.project.clone(), picker.session);
+                let (kind, project, mono, session, apply_global) = (
+                    picker.kind,
+                    picker.project.clone(),
+                    picker.mono.clone(),
+                    picker.session,
+                    picker.apply_global,
+                );
                 let id = rows[picker.index.min(rows.len() - 1)].id.clone();
-                self.choose(kind, id, project, session, cx);
+                if apply_global {
+                    self.choose_and_set_default(kind, id, project, mono, session, cx);
+                } else {
+                    self.choose(kind, id, project, mono, session, cx);
+                }
             }
             "escape" | "tab" => cx.emit(AccountEvent::PickerDismiss),
             _ => return,
@@ -290,31 +322,48 @@ impl Accounts {
         cx.stop_propagation();
         cx.notify();
     }
-    pub(crate) fn suggestion(&self, kind: Kind, selected: &str) -> Option<Account> {
-        let now = usage::now_ms();
-        let room = |id: &str| {
-            self.usage
-                .get(&Key::new(kind, self.profile(id), None))?
-                .snapshot
-                .as_ref()?
-                .headroom(now)
-        };
-        if room(selected)? > 20. {
+    pub(crate) fn headroom(&self, kind: Kind, id: &str, now: i64) -> Option<f64> {
+        self.usage
+            .get(&Key::new(kind, self.profile(id), None))?
+            .snapshot
+            .as_ref()?
+            .headroom(now)
+    }
+    pub(crate) fn best_alternative_for_headroom(
+        &self,
+        kind: Kind,
+        selected: &str,
+        current: f64,
+        now: i64,
+    ) -> Option<(Account, f64)> {
+        if current > 20. {
             return None;
         }
+        let min_room = if current <= 0. { 0. } else { 20. };
         self.book
             .list(kind)
             .into_iter()
             .filter(|a| a.id != selected)
             .filter_map(|a| {
-                let n = room(&a.id)?;
-                (n > 20.).then_some((a, n))
+                let n = self.headroom(kind, &a.id, now)?;
+                (n > min_room).then_some((a, n))
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(a, _)| a)
+    }
+    pub(crate) fn best_alternative(&self, kind: Kind, selected: &str) -> Option<(Account, f64)> {
+        let now = usage::now_ms();
+        let current = self.headroom(kind, selected, now)?;
+        self.best_alternative_for_headroom(kind, selected, current, now)
+    }
+    pub(crate) fn suggestion(&self, kind: Kind, selected: &str) -> Option<Account> {
+        self.best_alternative(kind, selected)
+            .map(|(account, _)| account)
     }
     pub(crate) fn selected(&self, kind: Kind, project: &str) -> Profile {
         self.profile(&self.book.selected(kind, project))
+    }
+    pub(crate) fn selected_for_mono(&self, kind: Kind, mono_id: &str) -> Profile {
+        self.profile(&self.book.selected_for_mono(kind, mono_id))
     }
     /// React's `accountStatus`: a tone, a word, and an optional detail.
     pub(crate) fn status(&self, kind: Kind, id: &str) -> Status {
@@ -421,8 +470,19 @@ impl Accounts {
                     this.identities
                         .insert((key.kind, key.profile.id.clone()), identity);
                 }
+                let low_or_exhausted = state
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.headroom(usage::now_ms()))
+                    .is_some_and(|headroom| headroom <= 20.);
                 if queued {
-                    this.refresh(key, true, cx);
+                    this.refresh(key.clone(), true, cx);
+                }
+                if low_or_exhausted
+                    && accounts::supports_profiles(key.kind)
+                    && this.book.list(key.kind).len() > 1
+                {
+                    this.load_provider(key.kind, false, cx);
                 }
                 cx.notify();
             });
@@ -529,22 +589,150 @@ impl Accounts {
         kind: Kind,
         id: String,
         project: String,
+        mono: Option<String>,
         session: Option<i64>,
         cx: &mut Context<Self>,
     ) {
         if self.working || !self.book.exists(kind, &id) {
             return;
         }
+        let scope = match &mono {
+            Some(mono_id) => accounts::Scope::Mono(mono_id.clone()),
+            None => accounts::Scope::Project(project.clone()),
+        };
         let mut book = self.book.clone();
-        if let Err(error) = book.select(kind, &project, &id) {
+        if let Err(error) = book.set_for_scope(kind, &scope, &id) {
             self.error = Some(error);
             return;
         }
         self.persist(book, cx);
+        cx.emit(AccountEvent::ScopeChanged {
+            kind,
+            scope,
+            id: id.clone(),
+        });
         cx.emit(AccountEvent::Select {
             kind,
             id,
             project,
+            mono,
+            session,
+        });
+    }
+    pub(crate) fn set_for_scope(
+        &mut self,
+        kind: Kind,
+        scope: accounts::Scope,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working || !self.book.exists(kind, &id) {
+            return;
+        }
+        let mut book = self.book.clone();
+        if let Err(error) = book.set_for_scope(kind, &scope, &id) {
+            self.error = Some(error);
+            return;
+        }
+        self.persist(book, cx);
+        cx.emit(AccountEvent::ScopeChanged { kind, scope, id });
+    }
+    pub(crate) fn clear_scope(
+        &mut self,
+        kind: Kind,
+        scope: accounts::Scope,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working || scope == accounts::Scope::Global {
+            return;
+        }
+        let mut book = self.book.clone();
+        book.clear_scope(kind, &scope);
+        let id = book.selected_for(kind, &scope);
+        self.persist(book, cx);
+        cx.emit(AccountEvent::ScopeChanged { kind, scope, id });
+    }
+    pub(crate) fn use_global_default(
+        &mut self,
+        kind: Kind,
+        project: String,
+        mono: Option<String>,
+        session: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working {
+            return;
+        }
+        let scope = match &mono {
+            Some(mono_id) => accounts::Scope::Mono(mono_id.clone()),
+            None => accounts::Scope::Project(project.clone()),
+        };
+        let mut book = self.book.clone();
+        book.clear_scope(kind, &scope);
+        let id = book.default_account(kind);
+        self.persist(book, cx);
+        cx.emit(AccountEvent::ScopeChanged {
+            kind,
+            scope,
+            id: id.clone(),
+        });
+        cx.emit(AccountEvent::Select {
+            kind,
+            id,
+            project,
+            mono,
+            session,
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn set_default(&mut self, kind: Kind, id: String, cx: &mut Context<Self>) {
+        self.set_for_scope(kind, accounts::Scope::Global, id, cx);
+    }
+    pub(crate) fn choose_and_set_default(
+        &mut self,
+        kind: Kind,
+        id: String,
+        project: String,
+        mono: Option<String>,
+        session: Option<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.working || !self.book.exists(kind, &id) {
+            return;
+        }
+        let active_scope = match &mono {
+            Some(mono_id) => accounts::Scope::Mono(mono_id.clone()),
+            None => accounts::Scope::Project(project.clone()),
+        };
+        let mut book = self.book.clone();
+        if let Err(error) = book.set_default(kind, &id) {
+            self.error = Some(error);
+            return;
+        }
+        // Clear any conflicting override on the active project/Mono so it
+        // inherits the new global default while leaving other explicit overrides intact.
+        let cleared_active = book.override_for(kind, &active_scope).is_some();
+        if cleared_active {
+            book.clear_scope(kind, &active_scope);
+        }
+        self.persist(book, cx);
+        cx.emit(AccountEvent::ScopeChanged {
+            kind,
+            scope: accounts::Scope::Global,
+            id: id.clone(),
+        });
+        if cleared_active {
+            cx.emit(AccountEvent::ScopeChanged {
+                kind,
+                scope: active_scope,
+                id: id.clone(),
+            });
+        }
+        cx.emit(AccountEvent::Select {
+            kind,
+            id,
+            project,
+            mono,
             session,
         });
     }

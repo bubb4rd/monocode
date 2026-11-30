@@ -10,6 +10,55 @@ use monocode_core::provider::Kind;
 impl SettingsView {
     pub(super) fn providers_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
+        let mut account_scope_options = vec![(
+            "global".into(),
+            SharedString::from("Global"),
+            Some(icon("globe", 14.).into_any_element()),
+        )];
+        account_scope_options.extend(self.ctx.projects.iter().map(|(path, label)| {
+            (
+                format!("project:{path}"),
+                SharedString::from(label.clone()),
+                Some(icon("folder", 14.).into_any_element()),
+            )
+        }));
+        account_scope_options.extend(self.ctx.monos.iter().map(|mono| {
+            (
+                format!("mono:{}", mono.id),
+                SharedString::from(mono.name.clone()),
+                Some(
+                    crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 14., true)
+                        .into_any_element(),
+                ),
+            )
+        }));
+        let account_scope_value = if account_scope_options
+            .iter()
+            .any(|(value, _, _)| *value == self.account_scope)
+        {
+            self.account_scope.clone()
+        } else {
+            "global".into()
+        };
+        let account_scope = if let Some(path) = account_scope_value.strip_prefix("project:") {
+            monocode_core::accounts::Scope::Project(path.to_owned())
+        } else if let Some(id) = account_scope_value.strip_prefix("mono:") {
+            monocode_core::accounts::Scope::Mono(id.to_owned())
+        } else {
+            monocode_core::accounts::Scope::Global
+        };
+        let account_scope_select = self.select(
+            "account-scope",
+            "Account defaults scope",
+            &account_scope_value,
+            account_scope_options,
+            None,
+            cx,
+            |this, value, cx| {
+                this.account_scope = value;
+                cx.notify();
+            },
+        );
         let accounts = if let Some(center) = crate::accounts::get(cx) {
             center.update(cx, |center, cx| {
                 center.mask_emails = p.mask_emails;
@@ -17,7 +66,7 @@ impl SettingsView {
                 for kind in monocode_core::accounts::PROVIDERS {
                     center.load_provider(kind, false, cx);
                 }
-                center.settings_rows(cx)
+                center.settings_rows(&account_scope, cx)
             })
         } else {
             vec![note("Provider accounts load with the workspace.")]
@@ -349,13 +398,23 @@ impl SettingsView {
             self.row(Some("idle-agents"),true,"Keep idle agents ready",Some("Keep up to this many idle agents running for faster follow-ups. Uses additional memory.".into()),vec![self.segmented("idle-agents","Keep idle agents ready",&p.idle_agents.to_string(),&[("0","None"),("1","1"),("2","2"),("3","3"),("5","5")],cx,|this,value,cx|if let Ok(value)=value.parse(){this.update(cx,|p|p.idle_agents=value)})]),
             self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Changes apply on the next turn.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
             self.row(Some("claude-entrypoint"),false,"Identify as Monocode to Claude (experimental)",Some("Report Monocode as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as Monocode to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
+        let accounts_action = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(account_scope_select)
+            .child(self.refresh_button("refresh-provider-accounts", "Refresh", cx))
+            .into_any_element();
         vec![
             self.group(
                 Some("provider-accounts"),
                 true,
                 "Accounts",
-                Some("Manage sign-ins and choose accounts for each project.".into()),
-                Some(self.refresh_button("refresh-provider-accounts", "Refresh", cx)),
+                Some(
+                    "Manage sign-ins and set default accounts globally or per project and Mono."
+                        .into(),
+                ),
+                Some(accounts_action),
                 accounts,
             ),
             self.group(None, false, "Usage and privacy", None, None, usage),

@@ -1894,6 +1894,32 @@ impl Monos {
             .as_ref()
             .map(|v| v.read(cx).summary.provider.clone())
             .unwrap_or_else(|| "codex".into());
+        let kind = Kind::from_id(&provider);
+        let account_row = monocode_core::accounts::supports_profiles(kind)
+            .then(|| crate::accounts::get(cx))
+            .flatten()
+            .and_then(|center| {
+                let center = center.read(cx);
+                let accounts = center.book.list(kind);
+                if accounts.len() <= 1 {
+                    return None;
+                }
+                let pinned = center.book.mono_override(kind, &mono.id);
+                let effective = pinned
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| center.book.default_account(kind));
+                let label = accounts
+                    .iter()
+                    .find(|a| a.id == effective)
+                    .map(|a| a.label.clone())
+                    .unwrap_or_else(|| "Default".into());
+                let display = if pinned.is_some() {
+                    label
+                } else {
+                    format!("{label} (Global)")
+                };
+                Some((mono.id.clone(), kind, pinned.is_none(), display))
+            });
         let mode = chat
             .as_ref()
             .map(|v| v.read(cx).settings.access)
@@ -1961,6 +1987,40 @@ impl Monos {
                                 } else { this.open_model_option(option.label.clone(),option.submenu.clone(),anchor.clone(),w,cx); }
                             })).into_any_element()).border_t_1().border_color(content(0.04)))
                 }))
+                .when_some(account_row, |d, (mono_id, kind, inherited, display)| {
+                    d.child(
+                        setting(
+                            "Account",
+                            Some("Which provider account this Mono uses."),
+                            div()
+                                .id("mono-settings-account")
+                                .debug_selector(|| "mono-settings-account".into())
+                                .role(Role::Button)
+                                .aria_label(format!("Account, {display}"))
+                                .h(px(28.))
+                                .max_w(px(220.))
+                                .px_1p5()
+                                .mx(px(-6.))
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(12.))
+                                .text_color(content(0.85))
+                                .hover(|s| s.bg(content(0.06)))
+                                .child(self.account_anchor.probe())
+                                .when(inherited, |d| d.child(icon("globe", 13.)))
+                                .child(div().min_w_0().truncate().child(display))
+                                .child(icon("chevron-down", 12.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.open_account_picker(&mono_id, kind, w, cx)
+                                }))
+                                .into_any_element(),
+                        )
+                        .border_t_1()
+                        .border_color(content(0.04)),
+                    )
+                })
                 .child(setting("Permissions",Some("What it may do without asking."),
                     div().id("mono-settings-access").role(Role::Button).aria_label(format!("Permissions, {}",mode.label()))
                         .h(px(28.)).max_w(px(208.)).px_1p5().mx(px(-6.)).rounded_md().flex().items_center().gap_2()
@@ -2261,8 +2321,16 @@ impl Monos {
             .filter(|v| v.read(cx).summary.provider == kind.id())
             .map(|v| v.read(cx).settings.account.clone())
             .or_else(|| {
-                let project = chat.as_ref().map(|v| v.read(cx).summary.cwd.clone())?;
-                crate::accounts::get(cx).map(|c| c.read(cx).selected(kind, &project))
+                crate::accounts::get(cx).map(|c| {
+                    let c = c.read(cx);
+                    if let Some(id) = c.book.mono_override(kind, &mono.id) {
+                        c.profile(id)
+                    } else if let Some(project) = chat.as_ref().map(|v| v.read(cx).summary.cwd.clone()) {
+                        c.selected(kind, &project)
+                    } else {
+                        c.selected_for_mono(kind, &mono.id)
+                    }
+                })
             })
             .unwrap_or_default();
         let models = monocode_core::catalog::cached_models_for(kind, &profile).unwrap_or_default();
@@ -2500,6 +2568,70 @@ impl Monos {
             menu,
             anchor: Anchor::Slot(self.access_anchor.clone()),
             width: 288.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked],
+        });
+        cx.notify();
+    }
+    fn open_account_picker(
+        &mut self,
+        mono_id: &str,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(center) = crate::accounts::get(cx) else {
+            return;
+        };
+        let (accounts, default_id, pinned) = {
+            let center = center.read(cx);
+            (
+                center.book.list(kind),
+                center.book.default_account(kind),
+                center.book.mono_override(kind, mono_id).map(str::to_owned),
+            )
+        };
+        let global_label = accounts
+            .iter()
+            .find(|a| a.id == default_id)
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| "Default".into());
+        let mut items = vec![
+            MenuAction::new("account:global", format!("Use global ({global_label})"))
+                .checked(pinned.is_none())
+                .into(),
+            MenuItem::Separator,
+        ];
+        for account in accounts {
+            let is_pinned = pinned.as_deref() == Some(account.id.as_str());
+            items.push(
+                MenuAction::new(format!("account:{}", account.id), account.label)
+                    .checked(is_pinned)
+                    .into(),
+            );
+        }
+        let mono_id = mono_id.to_string();
+        let menu = cx.new(|cx| Menu::new("Account", items, window, cx).width(260.));
+        let picked = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && let Some(center) = crate::accounts::get(cx)
+            {
+                let scope = monocode_core::accounts::Scope::Mono(mono_id.clone());
+                if id == "account:global" {
+                    center.update(cx, |center, cx| center.clear_scope(kind, scope, cx));
+                } else if let Some(account_id) = id.strip_prefix("account:") {
+                    center.update(cx, |center, cx| {
+                        center.set_for_scope(kind, scope, account_id.to_owned(), cx);
+                    });
+                }
+            }
+            this.picker = None;
+            this.changed(cx);
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.account_anchor.clone()),
+            width: 260.,
             align: crate::popover::Align::Start,
             _events: vec![picked],
         });

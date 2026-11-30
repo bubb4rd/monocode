@@ -131,6 +131,7 @@ pub(crate) struct Monos {
     subsession_effort_anchor: AnchorSlot,
     projects_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
+    account_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
     documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
@@ -378,6 +379,7 @@ impl Monos {
             subsession_effort_anchor: AnchorSlot::default(),
             projects_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
+            account_anchor: AnchorSlot::default(),
             menu: None,
             menu_anchor: Anchor::Point(gpui::Point::default()),
             documents: HashMap::new(),
@@ -643,6 +645,49 @@ impl Monos {
             }
         }
     }
+    pub(crate) fn apply_account(
+        &mut self,
+        mono_id: &str,
+        kind: Kind,
+        profile: monocode_core::accounts::Profile,
+        allow_messaged: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.chats.get(mono_id).cloned() else {
+            return;
+        };
+        let current = view.read(cx);
+        if current.summary.provider != kind.id()
+            || current.is_remote()
+            || current.busy
+            || current.needs_history_restore()
+            || current.settings.account.id == profile.id
+        {
+            return;
+        }
+        if !current.summary.has_messages && current.account_recovery_limit(cx).is_none() {
+            view.update(cx, |view, cx| view.set_blank_account(profile, cx));
+        } else if allow_messaged {
+            view.update(cx, |view, cx| view.switch_account(profile, cx));
+        }
+    }
+    pub(crate) fn apply_global_account(
+        &mut self,
+        kind: Kind,
+        profile: monocode_core::accounts::Profile,
+        book: &monocode_core::accounts::Book,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<String> = self
+            .chats
+            .keys()
+            .filter(|mono_id| book.mono_override(kind, mono_id).is_none())
+            .cloned()
+            .collect();
+        for mono_id in ids {
+            self.apply_account(&mono_id, kind, profile.clone(), false, cx);
+        }
+    }
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.sync_status(cx);
         cx.emit(Changed);
@@ -695,7 +740,16 @@ impl Monos {
         };
         let store = self.store.clone();
         let prefs = self.prefs.clone();
-        let pending_cfg = self.pending_chat_configs.remove(id);
+        let cfg = self.pending_chat_configs.remove(id).unwrap_or_default();
+        let provider = cfg
+            .harness
+            .as_deref()
+            .and_then(Kind::parse)
+            .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
+            .unwrap_or(Kind::Codex);
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected_for_mono(provider, id))
+            .unwrap_or_default();
         let id = id.to_string();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
@@ -721,13 +775,6 @@ impl Monos {
             let home = std::env::var("HOME")
                 .or_else(|_| std::env::var("USERPROFILE"))
                 .unwrap_or_else(|_| ".".into());
-            let cfg = pending_cfg.unwrap_or_default();
-            let provider = cfg
-                .harness
-                .as_deref()
-                .and_then(Kind::parse)
-                .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
-                .unwrap_or(Kind::Codex);
             let mut summary = db.create(provider.id(), &home)?;
             summary.title = mono.label();
             db.title(summary.id, &summary.title)?;
@@ -735,6 +782,7 @@ impl Monos {
             // and hands heavy work to background sessions. Only new chats get
             // this; existing Monos keep whatever effort they already have.
             let settings = Settings {
+                account,
                 access: AccessMode::Auto,
                 model: cfg
                     .model

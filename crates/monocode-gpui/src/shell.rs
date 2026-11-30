@@ -4159,9 +4159,8 @@ impl Shell {
         })
         .detach();
     }
-    fn update_usage_provider(&self, cx: &mut Context<Self>) {
-        let view = self
-            .monos
+    pub(super) fn active_usage_view(&self, cx: &App) -> Option<Entity<Conversation>> {
+        self.monos
             .as_ref()
             .filter(|_| self.mono_active(cx))
             .and_then(|m| m.read(cx).chat())
@@ -4171,8 +4170,27 @@ impl Shell {
                         .get(&self.workspace.session_for_pane(id))
                         .cloned()
                 })
-            });
-        if let Some(view) = view {
+            })
+    }
+    pub(super) fn active_usage_mono(&self, cx: &App) -> Option<(String, String)> {
+        self.monos
+            .as_ref()
+            .filter(|_| self.mono_active(cx))
+            .and_then(|m| {
+                let monos = m.read(cx);
+                let mono = monos.current()?;
+                monos.open_chat(&mono.id)?;
+                Some((mono.id.clone(), mono.label()))
+            })
+            .or_else(|| {
+                let view = self.active_usage_view(cx)?;
+                let mono = &view.read(cx).settings.mono.as_ref()?.mono;
+                Some((mono.id.clone(), mono.label()))
+            })
+    }
+    fn update_usage_provider(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_usage_view(cx) {
+            let mono = self.active_usage_mono(cx);
             let view = view.read(cx);
             let kind = Kind::from_id(&view.summary.provider);
             let profile = view.settings.account.clone();
@@ -4180,9 +4198,10 @@ impl Shell {
             let project = view.summary.cwd.clone();
             let session = Some(view.summary.id);
             self.usage_footer.update(cx, |footer, cx| {
-                footer.context(kind, profile, model.as_deref(), project, session, cx)
+                footer.context(kind, profile, model.as_deref(), project, mono, session, cx)
             });
         }
+        self.sync_account_usage_notice(cx);
     }
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_visible_idle_agents(cx);
@@ -10339,6 +10358,7 @@ mod tests {
         let dialog = visual.debug_bounds("project-background-dialog").unwrap();
         let header = visual.debug_bounds("background-dialog-header").unwrap();
         let preview = visual.debug_bounds("background-dialog-preview").unwrap();
+        let framing = visual.debug_bounds("background-framing-bar").unwrap();
         let change = visual
             .debug_bounds("project-settings-Change image")
             .unwrap();
@@ -10350,12 +10370,12 @@ mod tests {
         let remove = visual
             .debug_bounds("project-settings-Remove background image")
             .unwrap();
-        // Modal.tsx + ProjectBackgroundDialog.tsx: match the React box metrics.
         assert_eq!(dialog.size.width, px(418.));
-        assert_eq!(preview.size, gpui::size(px(386.), px(162.)));
+        assert_eq!(preview.size, gpui::size(px(386.), px(218.)));
         assert_eq!(preview.left() - dialog.left(), px(16.));
         assert_eq!(preview.top() - header.bottom(), px(16.));
-        assert_eq!(change.top() - preview.bottom(), px(8.));
+        assert_eq!(framing.top() - preview.bottom(), px(8.));
+        assert_eq!(change.top() - framing.bottom(), px(8.));
         assert_eq!(change.size.height, px(32.));
         assert_eq!(effect.size.height, px(57.5));
         assert_eq!(scope_control.size, gpui::size(px(176.), px(32.)));
@@ -10815,6 +10835,97 @@ mod tests {
                 .unwrap();
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn dragging_tab_with_cached_session_mark_after_tabs_frame_reuse_does_not_panic(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = true;
+                    cx.emit(SessionChanged);
+                });
+                // Give the window extra text layouts before tabs_frame so
+                // shrinking them on a reused frame invalidates Frame-1 indices.
+                shell.sessions[&b].update(cx, |session, cx| {
+                    session.summary.has_messages = true;
+                    let rows = (0..40)
+                        .map(|i| monocode_core::transcript::Row {
+                            role: "assistant".into(),
+                            text: format!("Line {i} of text before tabs reuse"),
+                            first: i == 0,
+                            sent_at: None,
+                        })
+                        .collect();
+                    session.transcript.update(cx, |t, cx| t.patch(0, rows, cx));
+                    cx.notify();
+                });
+                shell.focus_active(w, cx);
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        // Frame 1: start dragging the first tab (offset 0) so `deferred(tab)`
+        // prepaints `tab_marks[&a]` at the end of Frame 1, after the transcript.
+        draw(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                let bounds: Vec<_> = (0..shell.workspace.tabs.len())
+                    .filter_map(|ix| shell.tab_scroll.bounds_for_item(ix))
+                    .collect();
+                assert!(bounds.len() >= 2);
+                shell.tab_drag = Some(TabDrag {
+                    id: TitleTab::Session(a),
+                    from: 0,
+                    to: 0,
+                    origin: bounds[0].center().x,
+                    offset: px(0.),
+                    active: true,
+                    bounds,
+                    armed: false,
+                });
+                shell.tabs_frame.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx);
+        let tabs_renders_before_reuse = window
+            .read_with(cx, |shell, cx| shell.tabs_frame.read(cx).renders)
+            .unwrap();
+        // Frame 2: shrink the transcript while tabs_frame is NOT dirty so
+        // tabs_frame (and its deferred tab) is reused, carrying tab_marks[&a]'s
+        // stale Frame-1 state forward without updating its prepaint_range.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&b].update(cx, |session, cx| {
+                    session.transcript.update(cx, |t, cx| t.patch(0, vec![], cx));
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        draw(cx);
+        let tabs_renders_after_reuse = window
+            .read_with(cx, |shell, cx| shell.tabs_frame.read(cx).renders)
+            .unwrap();
+        assert_eq!(tabs_renders_after_reuse, tabs_renders_before_reuse);
+        // Frame 3: re-render tabs_frame while the tab is still deferred at the
+        // same bounds; tab_marks[&a] must not reuse Frame 1's out-of-bounds range.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.tabs_frame.update(cx, |_, cx| cx.notify());
+            })
+            .unwrap();
+        draw(cx);
     }
 
     #[gpui::test]
