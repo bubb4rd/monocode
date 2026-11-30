@@ -91,6 +91,73 @@ fn mono_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut
 }
 
 #[gpui::test]
+fn external_outcome_reports_only_the_latest_turn_whoever_sent_its_prompt(cx: &mut TestAppContext) {
+    let earlier = [
+        ("user", "Earlier question"),
+        ("assistant", "Earlier answer."),
+    ];
+    let cases: [(&[(&str, &str)], &[(&str, &str)], &str); 5] = [
+        // A peer request, or a coordinator's report, after the user's turn.
+        (
+            &earlier,
+            &[
+                ("mono-system", "Request"),
+                ("assistant", "Checking."),
+                ("assistant", "Partial."),
+            ],
+            "Checking.\n\nPartial.",
+        ),
+        // It failed before writing anything.
+        (
+            &earlier,
+            &[("mono-system", "Request"), ("error", "boom")],
+            "",
+        ),
+        // An automation in a chat that has run before.
+        (&earlier, &[("user", "Run"), ("assistant", "Ran.")], "Ran."),
+        // An orchestration worker's only turn, with a follow-up sent during it.
+        (
+            &[("user", "Task"), ("assistant", "Started.")],
+            &[("user", "Also this"), ("assistant", "Done.")],
+            "Done.",
+        ),
+        // A habit's session has no user prompt at all.
+        (
+            &[],
+            &[
+                ("mono-system", "Habit"),
+                ("assistant", "Looking."),
+                ("assistant", "Found it."),
+            ],
+            "Looking.\n\nFound it.",
+        ),
+    ];
+    for (before, turn, prose) in cases {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                let mut transcript = monocode_core::transcript::Transcript::default();
+                for (role, text) in before.iter().chain(turn) {
+                    transcript.begin(role);
+                    transcript.append(text);
+                }
+                view.transcript
+                    .update(cx, |t, cx| t.patch(0, transcript.rows, cx));
+                // The status leads, which is how callers tell a stop from a failure.
+                for (status, ok) in [("Ready", true), ("Stopped", false), ("boom", false)] {
+                    view.status = status.into();
+                    assert_eq!(
+                        view.external_outcome(cx),
+                        (ok, format!("{status}\n{prose}")),
+                        "{turn:?}"
+                    );
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn send_paints_before_storage_and_keeps_one_message_after_startup_failure(cx: &mut TestAppContext) {
     for text in [
         "First message".to_owned(),

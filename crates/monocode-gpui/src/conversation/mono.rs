@@ -13,6 +13,8 @@ pub(super) struct ChatState {
     pub(super) emoji: bool,
     pub(super) delivered: std::collections::HashSet<String>,
     pub(super) sending: Option<String>,
+    /// How many rows the chat had when its current or last turn was sent.
+    sent_from: usize,
     pub(super) failed: Vec<(String, String)>,
     pub(super) external: Option<(String, bool)>,
     /// ModelPicker with `hideSettings`: the model list opens on its own.
@@ -253,11 +255,24 @@ impl Conversation {
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
+        self.mono_ui.sent_from = self.mono_rows(cx).len();
         self.launch_prompt(message.text.clone(), cx);
         true
     }
     pub(crate) fn mono_rows<'a>(&self, cx: &'a App) -> &'a [monocode_core::transcript::Row] {
         self.transcript.read(cx).source_rows()
+    }
+    /// The rows added since the current or last turn was sent. A Mono's prompt
+    /// is only added once the runtime saves it, so a turn that fails before
+    /// then has none, and the latest prompt in the chat is an earlier turn's.
+    pub(crate) fn mono_sent_rows<'a>(&self, cx: &'a App) -> &'a [monocode_core::transcript::Row] {
+        self.mono_rows(cx)
+            .get(self.mono_ui.sent_from..)
+            .unwrap_or_default()
+    }
+    /// `external_outcome`, limited to the rows of the turn just sent.
+    pub(crate) fn mono_outcome(&self, cx: &App) -> (bool, String) {
+        self.outcome_of(self.mono_sent_rows(cx))
     }
     pub(crate) fn mono_patch_card(
         &mut self,
