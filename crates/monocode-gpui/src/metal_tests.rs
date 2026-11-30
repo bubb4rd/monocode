@@ -172,12 +172,12 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
         corner_radii: Default::default(),
         border_widths: Default::default(),
     };
-    let render = |renderer: &mut MetalRenderer, haze, empty, alpha| {
+    let render = |renderer: &mut MetalRenderer, haze, dither, empty, alpha| {
         let mut scene = Scene::default();
         scene.insert_primitive(quad(full, gpui::rgba(0x20408080).into()));
         let marker = |begin| {
             let mut q = quad(layer, black());
-            q.border_color = background_mask_marker(begin, empty, haze, false, 0.65);
+            q.border_color = background_mask_marker(begin, empty, haze, dither, false, 0.65);
             q.border_widths = Edges {
                 left: ScaledPixels(1.),
                 ..Default::default()
@@ -206,7 +206,7 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
             .render_scene_to_image(&scene, size(DevicePixels(128), DevicePixels(200)))
             .unwrap()
     };
-    let plain = render(&mut renderer, false, true, 1.);
+    let plain = render(&mut renderer, false, false, true, 1.);
     let base = plain.get_pixel(0, 0);
     assert_eq!(
         plain.get_pixel(8, 8),
@@ -232,12 +232,12 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
             "React fade at {percent}%"
         );
     }
-    let translucent = render(&mut renderer, false, true, 0.5);
+    let translucent = render(&mut renderer, false, false, true, 0.5);
     assert!(
         (167..=173).contains(&translucent.get_pixel(35, 30)[3]),
         "the artwork's alpha survives isolation and masking"
     );
-    let haze = render(&mut renderer, true, true, 1.);
+    let haze = render(&mut renderer, true, false, true, 1.);
     assert_eq!(haze.get_pixel(8, 8), base);
     assert_eq!(
         haze.get_pixel(35, 30),
@@ -257,8 +257,47 @@ fn background_artwork_mask_rounds_fades_and_blurs_without_touching_the_backdrop(
         base,
         "the fade preserves the actual native backdrop"
     );
-    let session = render(&mut renderer, false, false, 1.);
+    let session = render(&mut renderer, false, false, false, 1.);
     assert!(session.get_pixel(35, 70)[3] < plain.get_pixel(35, 70)[3]);
+
+    // Fine IGN dither runs in the shader on a midtone surface without touching corners or fade.
+    let render_midtone = |renderer: &mut MetalRenderer, dither, empty| {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(full, gpui::rgba(0x20408080).into()));
+        let marker = |begin| {
+            let mut q = quad(layer, black());
+            q.border_color = background_mask_marker(begin, empty, false, dither, false, 1.);
+            q.border_widths = Edges {
+                left: ScaledPixels(1.),
+                ..Default::default()
+            };
+            q.corner_radii = Corners::all(ScaledPixels(12.));
+            q
+        };
+        scene.insert_primitive(marker(true));
+        scene.insert_primitive(quad(layer, gpui::rgba(0x82b4d2ff).into()));
+        scene.insert_primitive(marker(false));
+        scene.finish();
+        renderer
+            .render_scene_to_image(&scene, size(DevicePixels(128), DevicePixels(200)))
+            .unwrap()
+    };
+    let dithered = render_midtone(&mut renderer, true, true);
+    assert_eq!(dithered.get_pixel(8, 8), base);
+    assert_eq!(dithered.get_pixel(35, 190), base);
+    let mut distinct = std::collections::HashSet::new();
+    for y in 20..36 {
+        for x in 20..36 {
+            distinct.insert(dithered.get_pixel(x, y).0);
+        }
+    }
+    assert_eq!(
+        distinct.len(),
+        2,
+        "Fine IGN dithers a flat midtone across its two adjacent quantized steps"
+    );
+    let dithered_session = render_midtone(&mut renderer, true, false);
+    assert!(dithered_session.get_pixel(35, 70)[3] < dithered.get_pixel(35, 70)[3]);
 }
 
 #[test]

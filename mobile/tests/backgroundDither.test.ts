@@ -11,15 +11,17 @@ function solid(width: number, height: number, rgb: [number, number, number]) {
 }
 
 describe("background dither", () => {
-  it("dithers in 2×2 blocks between full-brightness colour and near black", () => {
+  it("dithers at 1px using Fine IGN between adjacent hue-preserving tone levels", () => {
     const pixels = ditherPixels(solid(8, 8, [128, 64, 32]));
     const colours = new Set<string>();
     for (let i = 0; i < pixels.length; i += 4) colours.add(pixels.slice(i, i + 3).join(","));
-    // Brightened to its peak, or dimmed to 8%, as the desktop does.
-    expect([...colours].sort()).toEqual(["10,5,3", "255,128,64"]);
-    // Each block is one colour.
-    expect(pixels.slice(0, 4)).toEqual(pixels.slice(4, 8));
-    expect(pixels.slice(0, 4)).toEqual(pixels.slice(8 * 4, 8 * 4 + 4));
+    // Peak 128/255 sits between levels 1/3 (85) and 2/3 (170), keeping exact RGB ratios.
+    expect([...colours].sort()).toEqual(["170,85,43", "85,43,21"]);
+    // Pure black stays black and pure white stays white.
+    expect(ditherPixels(solid(2, 2, [0, 0, 0]))).toEqual(solid(2, 2, [0, 0, 0]).pixels);
+    expect(ditherPixels(solid(2, 2, [255, 255, 255]))).toEqual(
+      solid(2, 2, [255, 255, 255]).pixels,
+    );
   });
 
   it("encodes an RGBA PNG of the image", () => {
