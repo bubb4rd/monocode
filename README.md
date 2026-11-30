@@ -24,7 +24,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 | Linux, x86_64 | [Build from source](#monocode-native-preview) | See [Linux setup](docs/install.md) |
 | Windows, x86_64 | [Build from source](#monocode-native-preview) | See [build setup](docs/building.md) |
 
-On macOS, open the DMG and drag **Monocode Native** to Applications. Because fork builds are Developer ID signed without Apple notarization, if Gatekeeper prompts on first launch either allow it in **System Settings → Privacy & Security → Open Anyway** or run `xattr -dr com.apple.quarantine "/Applications/Monocode Native.app"`.
+On macOS, open the DMG and drag **Monocode Native** to Applications (Developer ID signed and Apple-notarized).
 
 > Looking for the upstream project instead of this fork? Upstream releases live at [hardbeat920/monocode](https://github.com/hardbeat920/monocode/releases).
 
