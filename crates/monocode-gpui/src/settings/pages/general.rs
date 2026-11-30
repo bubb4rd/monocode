@@ -255,7 +255,7 @@ impl SettingsView {
                 )],
             ));
         }
-        let version = crate::notifications::updater::version();
+        let version = crate::notifications::updater::display_version();
         let about = vec![
             self.row(
                 Some("update"),
@@ -324,8 +324,7 @@ impl SettingsView {
             .try_global::<updater::Shared>()
             .map(|shared| shared.0.clone());
         match updater.as_ref().map(|u| updater::action(u, cx)) {
-            Some(Action::Install(version)) => {
-                let label = format!("Update to {version}");
+            Some(Action::Install(label)) => {
                 let mut ink = shell_fill();
                 ink.a = 1.;
                 primary_button("check-updates", label.clone(), false)

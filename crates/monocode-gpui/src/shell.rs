@@ -9029,7 +9029,10 @@ impl Render for Shell {
                 this.open_settings(crate::settings::Section::Appearance, window, cx)
             }))
             .on_action(|_: &About, window, cx| {
-                let detail = format!("Version {}", crate::notifications::updater::version());
+                let detail = format!(
+                    "Version {}",
+                    crate::notifications::updater::display_version()
+                );
                 drop(window.prompt(
                     gpui::PromptLevel::Info,
                     "Monocode Native",

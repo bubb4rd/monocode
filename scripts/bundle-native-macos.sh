@@ -53,6 +53,17 @@ native_build_version="$native_short_version"
 if [[ "$native_version" == *-preview.* ]]; then
   native_build_version="${native_version##*-preview.}"
 fi
+native_git_commit="${MONOCODE_NATIVE_GIT_SHORT_SHA:-}"
+if [ -z "$native_git_commit" ] && [ -n "${MONOCODE_NATIVE_GIT_SHA:-}" ]; then
+  native_git_commit="${MONOCODE_NATIVE_GIT_SHA:0:8}"
+fi
+if [ -z "$native_git_commit" ] && command -v git >/dev/null 2>&1; then
+  native_git_commit="$(git rev-parse --short=8 HEAD 2>/dev/null || true)"
+fi
+native_git_plist=""
+if [ -n "$native_git_commit" ]; then
+  native_git_plist="<key>MonocodeGitCommit</key><string>$native_git_commit</string>"
+fi
 rm -f "$native_bundle/Contents/MacOS/monocode-launcher"
 cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +78,7 @@ cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$native_short_version</string>
 <key>CFBundleVersion</key><string>$native_build_version</string>
 <key>MonocodeNativeVersion</key><string>$native_version</string>
+$native_git_plist
 <key>CFBundleIconFile</key><string>monocode.icns</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
