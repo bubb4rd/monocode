@@ -183,6 +183,16 @@ impl SettingsView {
         } else {
             monocode_core::accounts::Scope::Global
         };
+        let account_scope_mono = account_scope_value
+            .strip_prefix("mono:")
+            .and_then(|id| self.ctx.monos.iter().find(|mono| mono.id == id))
+            .map(|mono| crate::accounts::MonoBadge {
+                id: mono.id.clone(),
+                name: mono.name.clone(),
+                mascot: mono.mascot.clone(),
+                color: mono.color,
+                logo: mono.logo.clone(),
+            });
         let account_scope_select = self.select(
             "account-scope",
             "Account defaults scope",
@@ -223,6 +233,7 @@ impl SettingsView {
                 }
                 center.settings_rows(
                     &account_scope,
+                    account_scope_mono.as_ref(),
                     &visible_account_providers,
                     move |kind, _, cx| {
                         let _ = settings_weak.update(cx, |this, cx| {
