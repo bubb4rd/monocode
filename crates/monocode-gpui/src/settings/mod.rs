@@ -245,6 +245,8 @@ pub(crate) struct SettingsView {
     selected_project: String,
     provider_scope: String,
     account_scope: String,
+    provider_picker_open: Option<&'static str>,
+    provider_picker_anchors: RefCell<HashMap<&'static str, AnchorSlot>>,
     mcp_filter: String,
     fields: HashMap<&'static str, Entity<Input>>,
     connections: pages::ConnectionsState,
@@ -422,6 +424,8 @@ impl SettingsView {
             selected_project,
             provider_scope: "global".into(),
             account_scope: "global".into(),
+            provider_picker_open: None,
+            provider_picker_anchors: Default::default(),
             mcp_filter: "all".into(),
             fields: HashMap::new(),
             connections: pages::ConnectionsState::default(),
@@ -450,12 +454,23 @@ impl SettingsView {
         this
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let force_accounts = !self.discovery.binaries.is_empty();
         if self.section == Section::Providers
+            && force_accounts
             && let Some(center) = crate::accounts::get(cx)
         {
+            let binaries = &self.discovery.binaries;
+            let prefs = &self.prefs;
             center.update(cx, |center, cx| {
                 for kind in monocode_core::accounts::PROVIDERS {
-                    center.load_provider(kind, true, cx);
+                    let installed = binaries
+                        .iter()
+                        .find(|(k, _)| *k == kind)
+                        .is_some_and(|(_, p)| p.is_some());
+                    let has_extra = center.book.list(kind).len() > 1;
+                    if prefs.show_account_provider(kind, installed, has_extra) {
+                        center.load_provider(kind, true, cx);
+                    }
                 }
             });
         }
@@ -470,6 +485,24 @@ impl SettingsView {
                 this.skill_documents.clear();
                 this.discovery = data;
                 this.discovery_loading = false;
+                if this.section == Section::Providers
+                    && let Some(center) = crate::accounts::get(cx)
+                {
+                    let binaries = &this.discovery.binaries;
+                    let prefs = &this.prefs;
+                    center.update(cx, |center, cx| {
+                        for kind in monocode_core::accounts::PROVIDERS {
+                            let installed = binaries
+                                .iter()
+                                .find(|(k, _)| *k == kind)
+                                .is_some_and(|(_, p)| p.is_some());
+                            let has_extra = center.book.list(kind).len() > 1;
+                            if prefs.show_account_provider(kind, installed, has_extra) {
+                                center.load_provider(kind, force_accounts, cx);
+                            }
+                        }
+                    });
+                }
                 if this.section == Section::Mcp {
                     this.refresh_mcp_health(cx);
                 }
@@ -517,6 +550,7 @@ impl SettingsView {
                 self.refresh_mcp_health(cx);
             }
             self.select_open = None;
+            self.provider_picker_open = None;
             self.recording = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
@@ -544,6 +578,11 @@ impl SettingsView {
             return true;
         }
         if self.select_open.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
+        if self.provider_picker_open.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
             return true;
