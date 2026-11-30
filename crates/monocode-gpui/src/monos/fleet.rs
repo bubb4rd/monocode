@@ -10,6 +10,8 @@ use std::path::Path;
 
 pub(super) const MAX_PEER_DEPTH: u8 = 3;
 pub(super) const MAX_PEER_REQUESTS_PER_TURN: usize = 5;
+/// Characters of a peer's reply kept and relayed to the Mono that asked.
+pub(super) const MAX_PEER_REPLY: usize = 6_000;
 
 fn req_text(v: &Value, key: &str, max: usize) -> Result<String, String> {
     v.get(key)
@@ -293,7 +295,7 @@ impl Monos {
                 "The peer Mono could not complete this request.".to_string()
             }
         } else {
-            reply.trim().chars().take(6_000).collect()
+            reply.trim().chars().take(MAX_PEER_REPLY).collect()
         };
         req.status = if ok {
             PeerStatus::Answered

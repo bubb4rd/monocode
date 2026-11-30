@@ -449,9 +449,12 @@ impl Conversation {
         cx.notify();
     }
     pub(crate) fn external_outcome(&self, cx: &gpui::App) -> (bool, String) {
-        let rows = self.transcript.read(cx).source_rows();
-        let start = rows.iter().rposition(|row| row.role == "user").unwrap_or(0);
-        let text = monocode_core::response::prose(&rows[start..]);
+        self.outcome_of(self.transcript.read(cx).source_rows())
+    }
+    /// Whether the conversation settled as Ready, and its status followed by
+    /// the prose of the latest turn in `rows`.
+    pub(super) fn outcome_of(&self, rows: &[monocode_core::transcript::Row]) -> (bool, String) {
+        let text = monocode_core::response::prose(monocode_core::response::latest_turn(rows));
         (
             self.status == "Ready",
             monocode_core::response::limit(&format!("{}\n{}", self.status, text), 12_000),

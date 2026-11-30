@@ -3364,6 +3364,77 @@ fn settled_question(
     })
 }
 
+/// The request queued for the Reviewer.
+fn queued_request(m: &Monos, peer_id: &str, request_id: &str) -> Message {
+    let queued = &m.roster.get(peer_id).unwrap().outbox;
+    queued
+        .iter()
+        .find(|msg| msg.peer_request_id.as_deref() == Some(request_id))
+        .unwrap()
+        .clone()
+}
+
+/// Saves a private exchange between the user and the Reviewer, as an earlier turn.
+fn private_exchange(chat: &Entity<Conversation>, store: &Database, cx: &mut TestAppContext) {
+    let mut earlier = monocode_core::transcript::Transcript::default();
+    for (role, text) in [
+        ("user", "Private question"),
+        ("assistant", "Private answer."),
+    ] {
+        earlier.begin(role);
+        earlier.append(text);
+    }
+    chat.update(cx, |chat, cx| {
+        assert!(chat.mono_rows(cx).is_empty());
+        locked(store)
+            .unwrap()
+            .write_rows(chat.summary.id, 0, &earlier.rows)
+            .unwrap();
+        chat.transcript
+            .update(cx, |t, cx| t.patch(0, earlier.rows, cx));
+    });
+}
+
+/// Finishes the Reviewer's turn for a request with `reply`'s rows, after an
+/// earlier private exchange, through the same event a real turn ends with.
+fn finish_peer_turn(
+    s: &Setup,
+    peer_id: &str,
+    request_id: &str,
+    reply: &[(&str, &str)],
+    cx: &mut TestAppContext,
+) {
+    let chat = s.manager.read_with(cx, |m, _| m.chats[peer_id].clone());
+    private_exchange(&chat, &s.store, cx);
+    s.manager.update(cx, |m, cx| {
+        let message = queued_request(m, peer_id, request_id);
+        let transcript = chat.read(cx).transcript.clone();
+        transcript.update(cx, |t, cx| {
+            let settings = Settings {
+                internal_message: message.internal,
+                ..Default::default()
+            };
+            t.submit_prompt(&message.text, &settings, cx);
+            let prompt = t.source_rows().iter().rfind(|row| row.is_prompt()).unwrap();
+            assert_eq!(prompt.role, "mono-system");
+            let mut rows = monocode_core::transcript::Transcript::default();
+            for (role, text) in reply {
+                rows.begin(role);
+                rows.append(text);
+            }
+            // Replaces the empty assistant row the send opened.
+            t.patch(t.source_rows().len() - 1, rows.rows, cx);
+        });
+        m.inflight.insert(peer_id.into(), message);
+    });
+    chat.update(cx, |chat, cx| {
+        assert!(!chat.busy);
+        assert!(chat.external_outcome(cx).0, "the turn must have succeeded");
+        cx.emit(SessionChanged);
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn finished_peer_turn_relays_its_whole_reply_and_clips_only_the_notification(
     cx: &mut TestAppContext,
@@ -3382,66 +3453,28 @@ fn finished_peer_turn_relays_its_whole_reply_and_clips_only_the_notification(
             seen.lock().unwrap().push(event.body.clone());
         })
     });
-    let chat = s.manager.read_with(cx, |m, _| m.chats[&peer_id].clone());
-    s.manager.update(cx, |m, cx| {
-        let message = m
-            .roster
-            .get(&peer_id)
-            .unwrap()
-            .outbox
-            .iter()
-            .find(|msg| msg.peer_request_id.as_deref() == Some(request_id.as_str()))
-            .unwrap()
-            .clone();
-        let transcript = chat.read(cx).transcript.clone();
-        transcript.update(cx, |t, cx| {
-            let mut earlier = monocode_core::transcript::Transcript::default();
-            for (role, text) in [
-                ("user", "Private question"),
-                ("assistant", "Private answer."),
-            ] {
-                earlier.begin(role);
-                earlier.append(text);
-            }
-            t.patch(0, earlier.rows, cx);
-            // The prompt row gets its role from the same path a real send uses.
-            let settings = Settings {
-                internal_message: message.internal,
-                ..Default::default()
-            };
-            t.submit_prompt(&message.text, &settings, cx);
-            let prompt = t.source_rows().iter().rfind(|row| row.is_prompt()).unwrap();
-            assert_eq!(prompt.role, "mono-system");
-            let mut reply = monocode_core::transcript::Transcript::default();
-            for (role, text) in [
-                ("assistant", "Let me check."),
-                ("tool", "{}"),
-                ("assistant", answer.as_str()),
-            ] {
-                reply.begin(role);
-                reply.append(text);
-            }
-            // Replaces the empty assistant row the send opened.
-            t.patch(t.source_rows().len() - 1, reply.rows, cx);
-        });
-        m.inflight.insert(peer_id.clone(), message);
-    });
-    chat.update(cx, |chat, cx| {
-        assert!(!chat.busy);
-        assert!(chat.external_outcome(cx).0, "the turn must have succeeded");
-        cx.emit(SessionChanged);
-    });
-    cx.run_until_parked();
+    finish_peer_turn(
+        &s,
+        &peer_id,
+        &request_id,
+        &[
+            ("assistant", "Let me check."),
+            ("tool", "{}"),
+            ("assistant", &answer),
+        ],
+        cx,
+    );
 
+    let whole = format!("Let me check.\n\n{answer}");
     let (stored, relay, card) = settled_question(&s, &request_id, cx);
-    assert_eq!(stored, answer);
+    assert_eq!(stored, whole);
     assert_eq!(
         relay,
         format!(
-            "[Mono answer from Reviewer]\nSubject: Check auth diff\n\n{answer}\n\nUse this answer to continue or finish your response to the user."
+            "[Mono answer from Reviewer]\nSubject: Check auth diff\n\n{whole}\n\nUse this answer to continue or finish your response to the user."
         )
     );
-    assert_eq!(card["answer"], answer.as_str());
+    assert_eq!(card["answer"], whole.as_str());
 
     let notified = notified.lock().unwrap();
     assert_eq!(notified.len(), 1);
@@ -3451,6 +3484,95 @@ fn finished_peer_turn_relays_its_whole_reply_and_clips_only_the_notification(
         crate::notifications::delivery::clip_body(&answer)
     );
     assert!(notified[0].ends_with('…'));
+}
+
+#[gpui::test]
+fn peer_answer_survives_its_opening_note_and_a_closing_line_after_saving_memory(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let (peer_id, request_id, _) = pending_question(&s, cx);
+    let note = "Looking into the token refresh path first. ".repeat(4);
+    // Fits with the closing line, but not with the opening note as well.
+    let answer = "é".repeat(5_950);
+    finish_peer_turn(
+        &s,
+        &peer_id,
+        &request_id,
+        &[
+            ("assistant", &note),
+            ("tool", "{}"),
+            ("assistant", &answer),
+            ("tool", "{}"),
+            ("assistant", "Saved."),
+        ],
+        cx,
+    );
+    let (stored, relay, _) = settled_question(&s, &request_id, cx);
+    assert_eq!(stored, format!("{answer}\n\nSaved."));
+    assert!(relay.contains(&stored));
+}
+
+#[gpui::test]
+fn failed_peer_request_never_relays_an_earlier_private_turn(cx: &mut TestAppContext) {
+    // A turn can fail before its prompt is saved, when the latest prompt in
+    // the chat is still the private one, or after.
+    for prompt_saved in [false, true] {
+        let s = setup(cx);
+        let (peer_id, request_id, _) = pending_question(&s, cx);
+        let chat = s.manager.read_with(cx, |m, _| m.chats[&peer_id].clone());
+        private_exchange(&chat, &s.store, cx);
+        let session = chat.read_with(cx, |chat, _| chat.summary.id);
+        if !prompt_saved {
+            locked(&s.store)
+                .unwrap()
+                .mark_edit_recovery_required(session)
+                .unwrap();
+        }
+        // `dispatch` without its pause, so only this turn runs. It really runs,
+        // and neither failure gets as far as starting a provider.
+        s.manager.update(cx, |m, cx| {
+            let message = queued_request(m, &peer_id, &request_id);
+            chat.update(cx, |chat, cx| {
+                chat.summary.provider = "fixture".into();
+                chat.summary.cwd = "/missing/peer-project".into();
+                assert!(chat.mono_dispatch(&message, cx));
+            });
+            m.inflight.insert(peer_id.clone(), message);
+        });
+        cx.run_until_parked();
+
+        chat.read_with(cx, |chat, cx| {
+            let rows = chat.mono_rows(cx);
+            assert!(rows.iter().any(|row| row.text == "Private answer."));
+            let prompt = rows.iter().rfind(|row| row.is_prompt()).unwrap();
+            let expected = if prompt_saved { "mono-system" } else { "user" };
+            assert_eq!(prompt.role, expected, "prompt_saved: {prompt_saved}");
+        });
+        s.manager.read_with(cx, |m, _| {
+            let request = m
+                .roster
+                .peer_requests
+                .iter()
+                .find(|r| r.id == request_id)
+                .unwrap();
+            assert_eq!(request.status, monocode_core::mono::PeerStatus::Failed);
+            let answer = request.answer.as_deref().unwrap();
+            assert!(!answer.trim().is_empty(), "the error itself is relayed");
+            let relay = m
+                .roster
+                .get(&s.id)
+                .unwrap()
+                .outbox
+                .iter()
+                .find(|msg| msg.text.starts_with("[Mono request failed from Reviewer]"))
+                .expect("a failed question must wake the asking Mono");
+            assert!(relay.text.contains(answer));
+            for text in [answer, relay.text.as_str()] {
+                assert!(!text.contains("Private"), "{prompt_saved}: {text}");
+            }
+        });
+    }
 }
 
 #[gpui::test]

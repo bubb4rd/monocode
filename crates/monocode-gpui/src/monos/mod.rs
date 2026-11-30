@@ -1136,7 +1136,7 @@ impl Monos {
         if finished {
             if let Some(mut sent) = self.inflight.remove(id) {
                 let peer_request_id = sent.peer_request_id.clone();
-                let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
+                let (ok, status) = self.chats[id].read(cx).mono_outcome(cx);
                 if !ok && !status.starts_with("Stopped") {
                     if let Some(mono) = self.roster.get_mut(id) {
                         if let Some(queued) = mono.outbox.iter_mut().find(|m| m.id == sent.id) {
@@ -1152,7 +1152,10 @@ impl Monos {
                 }
                 if let Some(req_id) = peer_request_id {
                     let reply = if ok {
-                        monocode_core::response::turn_reply(self.chats[id].read(cx).mono_rows(cx))
+                        monocode_core::response::turn_reply(
+                            self.chats[id].read(cx).mono_sent_rows(cx),
+                            fleet::MAX_PEER_REPLY,
+                        )
                     } else {
                         status
                     };
