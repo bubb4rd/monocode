@@ -1649,7 +1649,11 @@ impl Shell {
         }
     }
     fn reveal_active_tab(&self, cx: &App) {
-        if self.workspace.classic_layout {
+        if self.workspace.classic_layout
+            && !self.mono_active(cx)
+            && !self.app_view_open()
+            && !self.search_page()
+        {
             self.reveal_active_project_rail();
         }
         if let Some(ix) = self
