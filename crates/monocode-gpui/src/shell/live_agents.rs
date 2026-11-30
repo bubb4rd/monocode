@@ -4,6 +4,7 @@ use super::*;
 
 const LIVE_AGENT_MIN: usize = 2;
 const LIVE_AGENT_CAP: usize = 4;
+const LIVE_AGENT_AREA_ICON_CAP: usize = 3;
 // Tailwind amber-400 and emerald-400.
 const AMBER: u32 = 0xfbbf24;
 const EMERALD: u32 = 0x34d399;
@@ -18,6 +19,21 @@ struct LiveAgent {
     duration_ms: Option<u64>,
     needs_approval: bool,
     done: bool,
+}
+
+/// Unique working project directories in display order, capped for the compact header strip.
+fn unique_working_areas(agents: &[LiveAgent], cap: usize) -> Vec<&str> {
+    let mut areas = Vec::new();
+    for agent in agents {
+        let cwd = agent.cwd.as_str();
+        if !areas.contains(&cwd) {
+            areas.push(cwd);
+            if areas.len() >= cap {
+                break;
+            }
+        }
+    }
+    areas
 }
 
 /// liveAgents.ts's formatLiveElapsed.
@@ -89,6 +105,33 @@ impl Shell {
         agents
     }
 
+    fn working_area_icon(&self, path: &str, ix: usize) -> AnyElement {
+        let appearance = self.appearance(path);
+        let mark = if appearance.logo.is_some() {
+            div()
+                .size(px(14.))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .rounded(px(3.))
+                .child(self.project_mark(path, 14.))
+                .into_any_element()
+        } else if path.starts_with("remote://") {
+            crate::project_settings::project_icon(&appearance, path, 12.)
+        } else {
+            let seed = crate::workspace::project_name(path);
+            crate::project_settings::project_icon(&appearance, &seed, 10.)
+        };
+        div()
+            .debug_selector(move || format!("live-agents-area-{ix}"))
+            .size(px(14.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark)
+            .into_any_element()
+    }
+
     pub(super) fn live_agents_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let agents = if self.workspace.preferences.working_agents
             && self.workspace.sidebar_activity_visible
@@ -98,9 +141,11 @@ impl Shell {
             Vec::new()
         };
         let shown = agents.len() >= LIVE_AGENT_MIN;
+        let collapsed = self.workspace.sidebar_activity_collapsed;
         self.live_marks
-            .retain(|id, _| shown && agents.iter().any(|a| a.id == *id && !a.done));
-        let ticking = shown && agents.iter().any(|a| !a.done && a.started_at.is_some());
+            .retain(|id, _| shown && !collapsed && agents.iter().any(|a| a.id == *id && !a.done));
+        let ticking =
+            shown && !collapsed && agents.iter().any(|a| !a.done && a.started_at.is_some());
         let now = monocode_core::time::now_ms();
         self.live_next_change = agents
             .iter()
@@ -139,12 +184,49 @@ impl Shell {
         let count = agents.len();
         let extra = count.saturating_sub(LIVE_AGENT_CAP);
         let expanded = self.live_agents_expanded;
-        let now = monocode_core::time::now_ms();
-        let cards: Vec<_> = agents
-            .into_iter()
-            .take(if expanded { count } else { LIVE_AGENT_CAP })
-            .map(|agent| self.live_agent_card(agent, now, cx))
-            .collect();
+        let area_icons: Vec<_> = if collapsed {
+            unique_working_areas(&agents, LIVE_AGENT_AREA_ICON_CAP)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, cwd)| self.working_area_icon(cwd, ix))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cards: Vec<_> = if collapsed {
+            Vec::new()
+        } else {
+            let now = monocode_core::time::now_ms();
+            agents
+                .into_iter()
+                .take(if expanded { count } else { LIVE_AGENT_CAP })
+                .map(|agent| self.live_agent_card(agent, now, cx))
+                .collect()
+        };
+        let dot = crate::pulse::looping(
+            "live-agents-pulse",
+            std::time::Duration::from_secs(2),
+            crate::pulse::Rate::Half,
+            |phase| {
+                // Smooth cosine pulse between 0.45 and 1.0; phase 0 (reduced motion) is 1.0.
+                let alpha = 0.725 + 0.275 * (phase * std::f32::consts::TAU).cos();
+                let accent = accent_color();
+                div()
+                    .size(px(6.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(accent)
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), accent).blur_radius(px(8.)),
+                    ])
+                    .opacity(alpha)
+            },
+        );
+        let toggle_label = if collapsed {
+            format!("Expand working agents ({count})")
+        } else {
+            format!("Collapse working agents ({count})")
+        };
         Some(
             div()
                 .id("live-agents")
@@ -161,22 +243,21 @@ impl Shell {
                         .bg(content(0.05))
                         .child(
                             div()
+                                .id("live-agents-toggle")
+                                .debug_selector(|| "live-agents-toggle".into())
+                                .group("live-agents-toggle")
+                                .role(Role::Button)
+                                .aria_label(toggle_label)
+                                .aria_expanded(!collapsed)
+                                .cursor_pointer()
+                                .w_full()
+                                .h(px(32.))
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .px(px(14.))
-                                .py_1p5()
-                                .child(
-                                    div()
-                                        .size(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(accent_color())
-                                        .shadow(vec![
-                                            BoxShadow::new(px(0.), px(0.), accent_color())
-                                                .blur_radius(px(8.)),
-                                        ]),
-                                )
+                                .px_3()
+                                .hover(|s| s.bg(content(0.08)))
+                                .child(dot)
                                 .child(
                                     div()
                                         .flex_1()
@@ -184,68 +265,107 @@ impl Shell {
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(content(0.5))
+                                        .group_hover("live-agents-toggle", |s| {
+                                            s.text_color(content(0.85))
+                                        })
                                         .child("Working"),
                                 )
+                                .when(!area_icons.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(|| "live-agents-areas".into())
+                                            .flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap_1()
+                                            .children(area_icons),
+                                    )
+                                })
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_size(px(11.))
-                                        .text_color(content(0.4))
+                                        .text_color(content(0.45))
                                         .child(count.to_string()),
-                                ),
+                                )
+                                .child(
+                                    icon(
+                                        if collapsed {
+                                            "chevron-up"
+                                        } else {
+                                            "chevron-down"
+                                        },
+                                        12.,
+                                    )
+                                    .text_color(content(0.45))
+                                    .group_hover("live-agents-toggle", |s| {
+                                        s.text_color(content(0.85))
+                                    }),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workspace.sidebar_activity_collapsed =
+                                        !this.workspace.sidebar_activity_collapsed;
+                                    this.persist(cx);
+                                    this.notify_sidebar(cx);
+                                })),
                         )
-                        .child(
-                            div()
-                                .id("live-agents-list")
-                                .flex()
-                                .flex_col()
-                                .gap_px()
-                                .px_1()
-                                .when(extra == 0, |d| d.pb_1())
-                                .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
-                                .children(cards),
-                        )
-                        .when(extra > 0, |d| {
+                        .when(!collapsed, |d| {
                             d.child(
                                 div()
-                                    .id("live-agents-more")
-                                    .group("live-agents-more")
-                                    .role(Role::Button)
-                                    .aria_expanded(expanded)
-                                    .cursor_pointer()
-                                    .w_full()
+                                    .id("live-agents-list")
+                                    .debug_selector(|| "live-agents-list".into())
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_1p5()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.5))
-                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                                    .child(
-                                        icon(
-                                            if expanded {
-                                                "chevron-up"
-                                            } else {
-                                                "chevron-down"
-                                            },
-                                            12.,
-                                        )
-                                        .text_color(content(0.5))
-                                        .group_hover("live-agents-more", |s| {
-                                            s.text_color(content(1.))
-                                        }),
-                                    )
-                                    .child(if expanded {
-                                        "Show less".to_owned()
-                                    } else {
-                                        format!("{extra} more")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.live_agents_expanded = !this.live_agents_expanded;
-                                        this.notify_sidebar(cx);
-                                    })),
+                                    .flex_col()
+                                    .gap_px()
+                                    .px_1()
+                                    .when(extra == 0, |d| d.pb_1())
+                                    .when(expanded, |d| d.max_h(px(360.)).overflow_y_scroll())
+                                    .children(cards),
                             )
+                            .when(extra > 0, |d| {
+                                d.child(
+                                    div()
+                                        .id("live-agents-more")
+                                        .debug_selector(|| "live-agents-more".into())
+                                        .group("live-agents-more")
+                                        .role(Role::Button)
+                                        .aria_expanded(expanded)
+                                        .cursor_pointer()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .py_1p5()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.5))
+                                        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                        .child(
+                                            icon(
+                                                if expanded {
+                                                    "chevron-up"
+                                                } else {
+                                                    "chevron-down"
+                                                },
+                                                12.,
+                                            )
+                                            .text_color(content(0.5))
+                                            .group_hover("live-agents-more", |s| {
+                                                s.text_color(content(1.))
+                                            }),
+                                        )
+                                        .child(if expanded {
+                                            "Show less".to_owned()
+                                        } else {
+                                            format!("{extra} more")
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.live_agents_expanded = !this.live_agents_expanded;
+                                            this.notify_sidebar(cx);
+                                        })),
+                                )
+                            })
                         }),
                 )
                 .into_any(),
@@ -386,5 +506,101 @@ impl Shell {
                 cx.notify();
             }))
             .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn sample_agent(id: i64, cwd: &str) -> LiveAgent {
+        LiveAgent {
+            id,
+            cwd: cwd.into(),
+            provider: "claude".into(),
+            title: format!("Agent {id}"),
+            activity: "Working".into(),
+            started_at: Some(1_000),
+            duration_ms: None,
+            needs_approval: false,
+            done: false,
+        }
+    }
+
+    #[test]
+    fn unique_working_areas_preserves_order_deduplicates_and_caps() {
+        let agents = vec![
+            sample_agent(1, "/work/alpha"),
+            sample_agent(2, "/work/beta"),
+            sample_agent(3, "/work/alpha"),
+            sample_agent(4, "/work/gamma"),
+            sample_agent(5, "/work/delta"),
+        ];
+        assert_eq!(
+            unique_working_areas(&agents, LIVE_AGENT_AREA_ICON_CAP),
+            vec!["/work/alpha", "/work/beta", "/work/gamma"]
+        );
+    }
+
+    #[gpui::test]
+    fn working_bar_collapses_to_slim_row_with_area_icons_and_persists(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, b) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, _| {
+                    session.summary.cwd = "/work/alpha".into();
+                    session.busy = true;
+                });
+                shell.sessions[&b].update(cx, |session, _| {
+                    session.summary.cwd = "/work/beta".into();
+                    session.busy = true;
+                });
+                shell.workspace.new_layout_boxy = false;
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("sidebar-activity-card").is_some());
+        assert!(visual.debug_bounds("live-agents-list").is_some());
+        assert!(visual.debug_bounds("live-agents-areas").is_none());
+
+        let toggle = visual.debug_bounds("live-agents-toggle").unwrap();
+        assert_eq!(toggle.size.height, px(32.));
+
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+
+        let collapsed_card = visual.debug_bounds("sidebar-activity-card").unwrap();
+        assert_eq!(collapsed_card.size.height, px(32.));
+        assert!(visual.debug_bounds("live-agents-list").is_none());
+        assert!(visual.debug_bounds("live-agents-areas").is_some());
+        assert!(visual.debug_bounds("live-agents-area-0").is_some());
+        assert!(visual.debug_bounds("live-agents-area-1").is_some());
+        assert!(visual.debug_bounds("live-agents-area-2").is_none());
+
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.workspace.sidebar_activity_collapsed);
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored = Workspace::restore(Some(&saved), &[], "/work/monocode");
+                assert!(restored.sidebar_activity_collapsed);
+            })
+            .unwrap();
+
+        let toggle = visual.debug_bounds("live-agents-toggle").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("live-agents-list").is_some());
+        assert!(visual.debug_bounds("live-agents-areas").is_none());
+        window
+            .update(visual, |shell, _, _| {
+                assert!(!shell.workspace.sidebar_activity_collapsed);
+            })
+            .unwrap();
     }
 }
