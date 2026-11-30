@@ -101,11 +101,41 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check if Rust workspace files changed
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Could not resolve base commit; running Rust checks."
+            exit 0
+          fi
+          pattern='^(Cargo\.(toml|lock)|(src-tauri|crates/mobile-link|crates/git-clone|vendor/portable-pty)/.*|scripts/install-linux-deps-debian\.sh|\.github/workflows/ci\.yml)$'
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          git diff --name-only --no-renames "$base" "${{ github.sha }}" > "$changed"
+          if grep -Eq "$pattern" "$changed"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Rust workspace files unchanged; skipping Rust checks."
+          fi
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.rust.outputs.run == 'true'
         run: bash scripts/install-linux-deps-debian.sh --sources /etc/apt/sources.list.d/ubuntu.sources
 
       - uses: actions/setup-node@v4
@@ -114,16 +144,24 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.rust.outputs.run == 'true'
         with:
           components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.rust.outputs.run == 'true'
+        with:
+          key: ci-check-${{ matrix.os }}
 
       - run: npm ci
       - run: npm test
       - run: npx tsc --noEmit
       - run: cargo fmt --check
+        if: steps.rust.outputs.run == 'true'
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo check
+        if: steps.rust.outputs.run == 'true'
       - run: cargo test
+        if: steps.rust.outputs.run == 'true'
 
   appimage:
     name: AppImage host libraries
