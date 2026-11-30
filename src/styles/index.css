@@ -450,6 +450,34 @@ html.is-mac.has-native-glass.has-native-glass-tint:not(.theme-light)
   background: color-mix(in srgb, var(--color-background-base) 0%, transparent);
 }
 
+/* Fades rows out under the project rail's busy-Mono pill, into the rail's
+   own surface with a little of the Mono's color. */
+.mono-edge-veil {
+  --mono-edge-surface: color-mix(
+    in srgb,
+    var(--color-background-base) 90%,
+    black
+  );
+  background: linear-gradient(
+    to bottom,
+    color-mix(
+      in srgb,
+      color-mix(
+          in srgb,
+          var(--mono-edge-tint) 12%,
+          var(--mono-edge-surface)
+        )
+        85%,
+      transparent
+    ),
+    transparent
+  );
+}
+
+html.theme-light .mono-edge-veil {
+  --mono-edge-surface: var(--color-background-base);
+}
+
 /* The activity dot sits at (23px, 9px) in a 32px button. Its icon is
    centered at (8px, 8px), so this cuts a 2px gap around the 6px dot. */
 .compact-rail-icon-with-dot {

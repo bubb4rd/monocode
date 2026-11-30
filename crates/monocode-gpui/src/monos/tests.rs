@@ -4219,3 +4219,243 @@ fn rail_reorder_keeps_pinned_on_top_and_preserves_project_access(cx: &mut TestAp
     assert_eq!(reloaded.get(&u1).unwrap().projects, vec![project_b]);
     assert_eq!(reloaded.get(&u2).unwrap().projects, vec![s.project.clone()]);
 }
+
+const EDGE_PILL: &str = "rail-offscreen-monos";
+
+/// The original layout's open project rail, with this many Monos and projects.
+/// The Monos are returned in the order the rail lists them.
+fn setup_rail(cx: &mut TestAppContext, monos: usize, projects: usize) -> (Setup, Vec<String>) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let ids = s
+        .window
+        .update(cx, |shell, window, cx| {
+            shell.workspace.classic_layout = true;
+            shell.workspace.project_rail_open = true;
+            for ix in 0..projects {
+                shell.workspace.add_project(&format!("/rail/project-{ix}"));
+            }
+            cx.notify();
+            s.manager.update(cx, |m, cx| {
+                m.pause_dispatch = true;
+                for _ in 1..monos {
+                    m.create(vec![s.project.clone()], window, cx);
+                }
+                m.settings = None;
+                m.close(cx);
+                m.roster.monos.iter().map(|mono| mono.id.clone()).collect()
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    (s, ids)
+}
+fn rail_row(id: &str) -> &'static str {
+    Box::leak(format!("mono-rail-{id}").into_boxed_str())
+}
+/// Changes a Mono's status as a turn starting or ending does.
+fn set_busy(s: &Setup, id: &str, busy: bool, visual: &mut gpui::VisualTestContext) {
+    s.manager.update(visual, |m, cx| {
+        m.chats[id].update(cx, |chat, cx| {
+            chat.busy = busy;
+            cx.emit(SessionChanged);
+        });
+    });
+    visual.run_until_parked();
+}
+/// Scrolls the rail down, as a trackpad does, with the pointer at its middle.
+fn scroll_rail(distance: f32, visual: &mut gpui::VisualTestContext) {
+    let rail = visual.debug_bounds("project-rail-scroll").unwrap();
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: rail.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-distance))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn rail_row_bottoms_match_the_painted_rows(cx: &mut TestAppContext) {
+    let (s, ids) = setup_rail(cx, 4, 0);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(900.)));
+    for pinned in [0, 2, 4] {
+        for collapsed in [false, true] {
+            s.manager.update(visual, |m, cx| {
+                for (ix, id) in ids.iter().enumerate() {
+                    m.set_pinned(id, ix < pinned, cx);
+                }
+                m.set_others_collapsed(collapsed, cx);
+            });
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            let top = visual.debug_bounds("project-rail-scroll").unwrap().top();
+            let rows: Vec<(String, f32)> = s.manager.read_with(visual, |m, _| {
+                m.rail_row_bottoms()
+                    .into_iter()
+                    .map(|(mono, bottom)| (mono.id.clone(), bottom))
+                    .collect()
+            });
+            assert_eq!(rows.len(), ids.len());
+            for (ix, (id, bottom)) in rows.iter().enumerate() {
+                let selector = if collapsed && ix >= pinned {
+                    "mono-rail-others-toggle"
+                } else {
+                    rail_row(id)
+                };
+                let painted = visual.debug_bounds(selector).unwrap();
+                assert_eq!(
+                    painted.bottom() - top,
+                    px(*bottom),
+                    "row {ix} with {pinned} pinned, Others collapsed: {collapsed}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn rail_edge_pill_follows_busy_monos_above_the_rail(cx: &mut TestAppContext) {
+    let (s, ids) = setup_rail(cx, 3, 60);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(700.)));
+    visual.run_until_parked();
+    let first = visual.debug_bounds(rail_row(&ids[0])).unwrap();
+    let rail = visual.debug_bounds("project-rail-scroll").unwrap();
+    let hidden_at = f32::from(first.bottom() - rail.top());
+
+    set_busy(&s, &ids[0], true, visual);
+    assert!(
+        visual.debug_bounds(EDGE_PILL).is_none(),
+        "a working Mono in view needs no pill"
+    );
+
+    // Any part of its row still showing keeps the pill away.
+    scroll_rail(hidden_at - 1., visual);
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+    scroll_rail(1., visual);
+    let pill = visual.debug_bounds(EDGE_PILL).unwrap();
+    assert!(pill.top() >= rail.top() && pill.left() >= rail.left());
+    assert!(pill.right() <= rail.right());
+    assert!(
+        visual
+            .debug_bounds("rail-offscreen-monos-working")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("rail-offscreen-monos-needs-you")
+            .is_none()
+    );
+
+    // The wheel still scrolls the rail with the pointer on the pill.
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: pill.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(hidden_at))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+    assert_eq!(
+        visual.debug_bounds(rail_row(&ids[0])).unwrap().top(),
+        first.top()
+    );
+
+    // Far enough that the list no longer paints the Monos at all, statuses
+    // and a collapsed Others still count.
+    for _ in 0..4 {
+        scroll_rail(200., visual);
+    }
+    assert!(visual.debug_bounds(EDGE_PILL).is_some());
+    set_busy(&s, &ids[0], false, visual);
+    assert!(
+        visual.debug_bounds(EDGE_PILL).is_none(),
+        "the pill goes once the Mono is idle"
+    );
+    s.manager.update(visual, |m, cx| {
+        m.set_others_collapsed(true, cx);
+        m.chats[&ids[1]].update(cx, |chat, cx| {
+            chat.settings.usage_limit = Some(Default::default());
+            cx.emit(SessionChanged);
+        });
+    });
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("rail-offscreen-monos-needs-you")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("rail-offscreen-monos-working")
+            .is_none()
+    );
+
+    // Clicking it scrolls to the Monos, without opening what is under it.
+    let project = s
+        .window
+        .update(visual, |shell, _, _| shell.workspace.project.clone())
+        .unwrap();
+    let pill = visual.debug_bounds(EDGE_PILL).unwrap();
+    visual.simulate_click(pill.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+    let toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    assert!(toggle.top() >= rail.top());
+    s.window
+        .update(visual, |shell, _, _| {
+            assert_eq!(shell.workspace.project, project)
+        })
+        .unwrap();
+    s.manager
+        .read_with(visual, |m, _| assert!(m.active.is_none()));
+}
+
+#[gpui::test]
+fn rail_edge_pill_goes_when_a_taller_window_brings_its_mono_back(cx: &mut TestAppContext) {
+    let (s, ids) = setup_rail(cx, 1, 8);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(420.)));
+    visual.run_until_parked();
+    set_busy(&s, &ids[0], true, visual);
+    for _ in 0..4 {
+        scroll_rail(60., visual);
+    }
+    assert!(visual.debug_bounds(EDGE_PILL).is_some());
+
+    // The list scrolls itself back while it lays out, with no scroll event.
+    visual.simulate_resize(gpui::size(px(1500.), px(1400.)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+}
+
+#[gpui::test]
+fn rail_edge_pill_never_scrolls_past_the_mono_it_reveals(cx: &mut TestAppContext) {
+    let (s, ids) = setup_rail(cx, 16, 60);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(500.)));
+    visual.run_until_parked();
+    let (first, last) = (&ids[0], &ids[15]);
+    set_busy(&s, first, true, visual);
+    set_busy(&s, last, true, visual);
+    for _ in 0..8 {
+        scroll_rail(150., visual);
+    }
+    let rail = visual.debug_bounds("project-rail-scroll").unwrap();
+
+    // The Monos are taller than the rail, so jumping to the top would put the
+    // last one below it, where nothing points to it.
+    let pill = visual.debug_bounds(EDGE_PILL).unwrap();
+    visual.simulate_click(pill.center(), Default::default());
+    visual.run_until_parked();
+    let revealed = visual.debug_bounds(rail_row(last)).unwrap();
+    assert!(revealed.top() >= rail.top() && revealed.bottom() <= rail.bottom());
+
+    // The first is still above, and the pill leads on to it.
+    let pill = visual.debug_bounds(EDGE_PILL).unwrap();
+    visual.simulate_click(pill.center(), Default::default());
+    visual.run_until_parked();
+    let revealed = visual.debug_bounds(rail_row(first)).unwrap();
+    assert!(revealed.top() >= rail.top() && revealed.bottom() <= rail.bottom());
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+}

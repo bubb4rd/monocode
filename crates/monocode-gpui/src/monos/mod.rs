@@ -17,6 +17,7 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+mod rail_activity;
 mod scheduler;
 mod search;
 #[cfg(all(target_os = "macos", not(test)))]
@@ -1389,9 +1390,11 @@ impl Monos {
             .group("mono-rail-row")
             .role(Role::Button)
             .aria_label(label)
-            .h(px(32.))
+            .h(px(rail_activity::ROW_HEIGHT))
             .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-            .when(original && !compact && add_gap, |d| d.mb_px())
+            .when(original && !compact && add_gap, |d| {
+                d.mb(px(rail_activity::ROW_GAP))
+            })
             .when(compact, |d| d.w(px(32.)).justify_center())
             .when(!compact, |d| d.px_2())
             .rounded_md()
@@ -1732,10 +1735,10 @@ impl Monos {
             .role(Role::Button)
             .aria_label(aria_label)
             .aria_expanded(!collapsed)
-            .h(px(28.))
+            .h(px(rail_activity::OTHERS_HEIGHT))
             .when(original, |d| d.ml(px(6.)).mr_2())
-            .when(has_pinned, |d| d.mt(px(2.)))
-            .when(!collapsed, |d| d.mb_px())
+            .when(has_pinned, |d| d.mt(px(rail_activity::OTHERS_MARGIN)))
+            .when(!collapsed, |d| d.mb(px(rail_activity::ROW_GAP)))
             .px_2()
             .rounded_md()
             .flex()
@@ -1871,7 +1874,7 @@ impl Monos {
         let add_project = project.clone();
         let heading = if original {
             div()
-                .h(px(30.))
+                .h(px(rail_activity::HEADING_HEIGHT))
                 .pl(px(10.))
                 .pr_3()
                 .pt_1()
