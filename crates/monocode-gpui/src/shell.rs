@@ -4177,7 +4177,7 @@ impl Shell {
                 })
             })
     }
-    pub(super) fn active_usage_mono(&self, cx: &App) -> Option<(String, String)> {
+    pub(super) fn active_usage_mono(&self, cx: &App) -> Option<crate::accounts::MonoBadge> {
         self.monos
             .as_ref()
             .filter(|_| self.mono_active(cx))
@@ -4185,12 +4185,12 @@ impl Shell {
                 let monos = m.read(cx);
                 let mono = monos.current()?;
                 monos.open_chat(&mono.id)?;
-                Some((mono.id.clone(), mono.label()))
+                Some(crate::accounts::MonoBadge::from_mono(mono))
             })
             .or_else(|| {
                 let view = self.active_usage_view(cx)?;
                 let mono = &view.read(cx).settings.mono.as_ref()?.mono;
-                Some((mono.id.clone(), mono.label()))
+                Some(crate::accounts::MonoBadge::from_mono(mono))
             })
     }
     fn update_usage_provider(&self, cx: &mut Context<Self>) {

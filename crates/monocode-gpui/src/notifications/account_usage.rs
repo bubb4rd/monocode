@@ -32,7 +32,7 @@ pub(crate) struct Alert {
     pub headroom: f64,
     pub resets_at: Option<i64>,
     pub project: String,
-    pub mono: Option<(String, String)>,
+    pub mono: Option<crate::accounts::MonoBadge>,
     pub session: Option<i64>,
     pub alternative: Option<Alternative>,
     pub has_other_accounts: bool,
@@ -245,16 +245,16 @@ impl Render for AccountUsageNotice {
             };
             let kind = alert.kind;
             let project = alert.project.clone();
-            let mono_id = alert.mono.as_ref().map(|(id, _)| id.clone());
+            let mono_id = alert.mono.as_ref().map(|m| m.id.clone());
             let switch_default_mono = mono_id.clone();
-            let local_switch_label = if alert.mono.is_some() {
-                "Switch for mono"
-            } else {
-                "Switch for project"
+            let local_switch_label = match &alert.mono {
+                Some(m) if !m.name.trim().is_empty() => format!("Switch for {}", m.name),
+                Some(_) => "Switch for mono".into(),
+                None => "Switch for project".into(),
             };
             let local_aria_label = match &alert.mono {
-                Some((_, name)) if !name.trim().is_empty() => {
-                    format!("Switch {name} to {}", alt.label)
+                Some(m) if !m.name.trim().is_empty() => {
+                    format!("Switch {} to {}", m.name, alt.label)
                 }
                 Some(_) => format!("Switch Mono to {}", alt.label),
                 None => format!("Switch project to {}", alt.label),
@@ -371,6 +371,9 @@ impl Render for AccountUsageNotice {
                                 .rounded(px(6.))
                                 .px(px(10.))
                                 .py(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .bg(content(0.14))
@@ -385,7 +388,17 @@ impl Render for AccountUsageNotice {
                                         set_default: false,
                                     });
                                 }))
-                                .child(local_switch_label),
+                                .children(alert.mono.as_ref().map(|m| {
+                                    crate::monos::avatar::portrait(
+                                        m.logo.as_deref(),
+                                        &m.mascot,
+                                        m.color,
+                                        "idle",
+                                        12.,
+                                        true,
+                                    )
+                                }))
+                                .child(div().max_w(px(140.)).truncate().child(local_switch_label)),
                         ),
                 );
         } else {
@@ -551,7 +564,13 @@ mod tests {
         // Mono alert forwards the Mono id on switch events.
         events.borrow_mut().clear();
         let mut mono_alert = sample_alert(Level::Low, None, false);
-        mono_alert.mono = Some(("mono-42".into(), "Research".into()));
+        mono_alert.mono = Some(crate::accounts::MonoBadge {
+            id: "mono-42".into(),
+            name: "Research".into(),
+            mascot: "cat".into(),
+            color: 0xe86b5f,
+            logo: None,
+        });
         notice.update(visual, |n, cx| n.set_alert(Some(mono_alert), cx));
         visual.refresh().unwrap();
         let switch_btn = visual.debug_bounds("account-usage-switch").unwrap();

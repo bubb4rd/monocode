@@ -45,7 +45,7 @@ pub(crate) struct UsageFooter {
     kind: Kind,
     key: Key,
     project: String,
-    mono: Option<(String, String)>,
+    mono: Option<crate::accounts::MonoBadge>,
     session: Option<i64>,
     show_accounts: bool,
     confirm_reset: Option<String>,
@@ -71,7 +71,7 @@ impl UsageFooter {
         profile: monocode_core::accounts::Profile,
         model: Option<&str>,
         project: String,
-        mono: Option<(String, String)>,
+        mono: Option<crate::accounts::MonoBadge>,
         session: Option<i64>,
         cx: &mut Context<Self>,
     ) {
@@ -357,7 +357,7 @@ impl UsageFooter {
                     kind,
                     &selected,
                     &project,
-                    mono.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
+                    mono.as_ref(),
                     session,
                     move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
@@ -642,7 +642,7 @@ impl UsageFooter {
         self.confirm_reset = None;
         self.show_accounts = true;
         if let Some(center) = crate::accounts::get(cx) {
-            let mono_id = self.mono.as_ref().map(|(id, _)| id.clone());
+            let mono_id = self.mono.as_ref().map(|m| m.id.clone());
             center.update(cx, |center, cx| {
                 center.open_picker(
                     self.kind,
@@ -743,7 +743,7 @@ impl UsageFooter {
             .suggestion(self.kind, &self.key.profile.id)?;
         let kind = self.kind;
         let project = self.project.clone();
-        let mono_id = self.mono.as_ref().map(|(id, _)| id.clone());
+        let mono_id = self.mono.as_ref().map(|m| m.id.clone());
         let session = self.session;
         let (status, exhausted) = {
             let center = center.read(cx);

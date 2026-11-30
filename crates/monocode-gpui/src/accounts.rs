@@ -52,6 +52,27 @@ pub(crate) fn install(store: Database, cx: &mut App) {
     cx.set_global(Shared(center));
 }
 
+/// Display metadata for a Mono scope in account settings, pickers, and notices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MonoBadge {
+    pub id: String,
+    pub name: String,
+    pub mascot: String,
+    pub color: u32,
+    pub logo: Option<String>,
+}
+impl MonoBadge {
+    pub(crate) fn from_mono(mono: &monocode_core::mono::Mono) -> Self {
+        Self {
+            id: mono.id.clone(),
+            name: mono.label(),
+            mascot: mono.mascot.clone(),
+            color: mono.color,
+            logo: mono.logo.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Key {
     pub kind: Kind,
