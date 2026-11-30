@@ -1,7 +1,7 @@
 //! MonoEdgeIndicator.tsx: the pill at the project rail's top edge for busy
 //! Monos that have scrolled above it.
 use super::*;
-use gpui::{AvailableSpace, canvas, linear_color_stop, linear_gradient};
+use gpui::{AvailableSpace, Hsla, canvas, linear_color_stop, linear_gradient};
 
 const VEIL_HEIGHT: f32 = 48.;
 // Tailwind amber-500, as on a collapsed Others.

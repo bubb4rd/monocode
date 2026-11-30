@@ -2200,9 +2200,7 @@ mod tests {
                     ids
                 });
                 for i in 0..8 {
-                    shell
-                        .workspace
-                        .add_project(&format!("/projects/extra-{i}"));
+                    shell.workspace.add_project(&format!("/projects/extra-{i}"));
                 }
                 shell.toggle_layout(cx);
                 shell.workspace.project_rail_open = true;
