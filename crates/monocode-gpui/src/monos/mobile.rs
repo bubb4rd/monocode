@@ -250,6 +250,9 @@ impl Monos {
                 .retain(|p| !paths.iter().any(|r| r.as_str() == Some(p.as_str())));
         }
         mono.normalize();
+        if let Some(pinned) = params["pinned"].as_bool() {
+            self.roster.set_pinned(id, pinned);
+        }
         self.configure_chat(id, cx);
         self.save(cx);
         cx.notify();

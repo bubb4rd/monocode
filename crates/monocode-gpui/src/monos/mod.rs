@@ -1247,6 +1247,48 @@ impl Monos {
         })
         .detach();
     }
+    pub(crate) fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(pinned) = self.roster.get(id).map(|m| m.pinned) else {
+            return;
+        };
+        self.set_pinned(id, !pinned, cx);
+    }
+    pub(crate) fn set_pinned(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        if self.roster.set_pinned(id, pinned) {
+            self.save(cx);
+        }
+    }
+    pub(crate) fn toggle_others_collapsed(&mut self, cx: &mut Context<Self>) {
+        let next = !self.roster.others_collapsed;
+        self.set_others_collapsed(next, cx);
+    }
+    pub(crate) fn set_others_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.roster.set_others_collapsed(collapsed) {
+            self.save(cx);
+        }
+    }
+    fn mono_rail_state<'a>(&self, id: &str, cx: &'a App) -> &'a str {
+        self.chats
+            .get(id)
+            .map(|v| v.read(cx).mono_status())
+            .unwrap_or("idle")
+    }
+    fn mono_rail_unread(&self, mono: &Mono, cx: &App) -> usize {
+        if self.active.as_deref() == Some(mono.id.as_str()) {
+            return 0;
+        }
+        self.chats
+            .get(&mono.id)
+            .map(|v| {
+                v.read(cx)
+                    .mono_rows(cx)
+                    .iter()
+                    .skip(mono.seen_rows)
+                    .filter(|r| r.role == "assistant" && r.first && !r.text.trim().is_empty())
+                    .count()
+            })
+            .unwrap_or(0)
+    }
     pub(crate) fn rail(&mut self, project: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         self.rail_impl(project, false, false, cx)
     }
@@ -1259,6 +1301,495 @@ impl Monos {
     ) -> AnyElement {
         self.rail_impl(None, true, compact, cx)
     }
+    fn render_rail_row(
+        &self,
+        mono: Mono,
+        original: bool,
+        compact: bool,
+        add_gap: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.active.as_deref() == Some(&mono.id);
+        let state = self.mono_rail_state(&mono.id, cx);
+        // Like MonoRailSection, an open Mono has already been seen.
+        // Activity belongs on the mascot, rather than an idle dot at
+        // the end of every row.
+        let unread = self.mono_rail_unread(&mono, cx);
+        let label = if unread == 0 {
+            format!("{}, {state}", mono.label())
+        } else {
+            format!(
+                "{}, {state}, {unread} new {}",
+                mono.label(),
+                if unread == 1 { "reply" } else { "replies" }
+            )
+        };
+        let id = mono.id.clone();
+        let pin_id = id.clone();
+        let options = id.clone();
+        let context = id.clone();
+        let drag = id.clone();
+        let pinned = mono.pinned;
+        let slot = self.rail_bounds[&id].clone();
+        div()
+            .id(SharedString::from(format!("mono-rail-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("mono-rail-{id}")
+            })
+            .group("mono-rail-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .h(px(32.))
+            .when(original && !compact, |d| d.ml(px(6.)).mr_2())
+            .when(original && !compact && add_gap, |d| d.mb_px())
+            .when(compact, |d| d.w(px(32.)).justify_center())
+            .when(!compact, |d| d.px_2())
+            .rounded_md()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .opacity(if active { 1. } else { 0.65 })
+            .when(active, |d| d.bg(content(0.1)))
+            .hover(|s| s.bg(content(0.08)).opacity(1.))
+            .child(
+                div()
+                    .size(px(16.))
+                    .relative()
+                    .flex_shrink_0()
+                    .when(!compact, |d| {
+                        d.group_hover("mono-rail-row", |s| s.invisible())
+                    })
+                    .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
+                    .when(original, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(-2.))
+                                .top(px(-2.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
+                                .bg(if state == "working" {
+                                    rgb(mono.color).into()
+                                } else if state == "needs-you" {
+                                    accent_color()
+                                } else {
+                                    content(0.3)
+                                }),
+                        )
+                    }),
+            )
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_2()
+                        .top(px(8.))
+                        .invisible()
+                        .group_hover("mono-rail-row", |s| s.visible())
+                        .child(
+                            icon_button(
+                                "mono-rail-pin",
+                                if pinned { "Unpin mono" } else { "Pin mono" },
+                                if pinned { "pin-off" } else { "pin" },
+                            )
+                            .debug_selector({
+                                let id = mono.id.clone();
+                                move || format!("mono-rail-pin-{id}")
+                            })
+                            .size(px(16.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_pin(&pin_id, cx);
+                                },
+                            )),
+                        ),
+                )
+            })
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(unread > 0, |d| d.pr(px(24.)))
+                        .group_hover("mono-rail-row", |s| s.pr(px(24.)))
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(mono.label()),
+                )
+            })
+            .when(unread > 0 && compact, |d| {
+                d.child(
+                    div()
+                        .debug_selector({
+                            let id = mono.id.clone();
+                            move || format!("mono-rail-unread-{id}")
+                        })
+                        .absolute()
+                        .right(px(-2.))
+                        .top(px(-2.))
+                        .h(px(14.))
+                        .min_w(px(14.))
+                        .px(px(3.))
+                        .rounded_full()
+                        .bg(accent_color())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(0xffffff))
+                        .child(if unread > 99 {
+                            "99+".into()
+                        } else {
+                            unread.to_string()
+                        }),
+                )
+            })
+            .when(unread > 0 && !compact, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(px(4.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .group_hover("mono-rail-row", |s| s.invisible())
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-unread-{id}")
+                                })
+                                .when(!original, |d| d.size(px(6.)))
+                                .when(original, |d| {
+                                    d.h(px(16.))
+                                        .min_w(px(16.))
+                                        .px_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(0xffffff))
+                                        .child(if unread > 99 {
+                                            "99+".into()
+                                        } else {
+                                            unread.to_string()
+                                        })
+                                })
+                                .rounded_full()
+                                .bg(accent_color()),
+                        ),
+                )
+            })
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(px(4.))
+                        .invisible()
+                        .group_hover("mono-rail-row", |s| s.visible())
+                        .child(
+                            icon_button("mono-options", "Mono options", "more-horizontal")
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-options-{id}")
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open_options(&options, None, w, cx);
+                                })),
+                        ),
+                )
+            })
+            .child(slot.probe())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if std::mem::take(&mut this.skip_click) {
+                    return;
+                }
+                this.open(&id, w, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                    this.open_options(&context, Some(event.position), w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                    this.skip_click = false;
+                    this.drag = Some((drag.clone(), event.position, None));
+                }),
+            )
+            .into_any_element()
+    }
+    fn render_others_toggle(
+        &self,
+        others: &[Mono],
+        has_pinned: bool,
+        original: bool,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let collapsed = self.roster.others_collapsed;
+        let count = others.len();
+        let mut working = 0usize;
+        let mut working_color = None;
+        let mut needs_you = 0usize;
+        let mut unread = 0usize;
+        let mut any_active = false;
+        for mono in others {
+            if self.active.as_deref() == Some(mono.id.as_str()) {
+                any_active = true;
+            }
+            match self.mono_rail_state(&mono.id, cx) {
+                "working" => {
+                    working += 1;
+                    working_color.get_or_insert(mono.color);
+                }
+                "needs-you" => needs_you += 1,
+                _ => {}
+            }
+            unread += self.mono_rail_unread(mono, cx);
+        }
+        let mut parts = vec![format!(
+            "Others, {count} {}",
+            if count == 1 { "mono" } else { "monos" }
+        )];
+        if collapsed {
+            if working > 0 {
+                parts.push(format!("{working} working"));
+            }
+            if needs_you > 0 {
+                parts.push(format!("{needs_you} needs you"));
+            }
+            if unread > 0 {
+                parts.push(format!(
+                    "{unread} new {}",
+                    if unread == 1 { "reply" } else { "replies" }
+                ));
+            }
+        }
+        let aria_label = parts.join(", ");
+        let has_attention = collapsed && (working > 0 || needs_you > 0 || unread > 0);
+        if compact {
+            return div()
+                .id("mono-rail-others-toggle")
+                .debug_selector(|| "mono-rail-others-toggle".into())
+                .role(Role::Button)
+                .aria_label(aria_label)
+                .aria_expanded(!collapsed)
+                .size(px(32.))
+                .rounded_md()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(if (collapsed && any_active) || has_attention {
+                    1.
+                } else {
+                    0.65
+                })
+                .when(collapsed && any_active, |d| d.bg(content(0.1)))
+                .hover(|s| s.bg(content(0.08)).opacity(1.))
+                .child(
+                    icon(
+                        if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.,
+                    )
+                    .text_color(content(0.65)),
+                )
+                .when(collapsed && unread > 0, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "mono-rail-others-unread".into())
+                            .absolute()
+                            .right(px(-2.))
+                            .top(px(-2.))
+                            .h(px(14.))
+                            .min_w(px(14.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(accent_color())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(0xffffff))
+                            .child(if unread > 99 {
+                                "99+".into()
+                            } else {
+                                unread.to_string()
+                            }),
+                    )
+                })
+                .when(collapsed && (working > 0 || needs_you > 0), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(2.))
+                            .right(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .when(working > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-working".into())
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
+                                        .bg(rgb(working_color
+                                            .unwrap_or(monocode_core::mono::COLORS_MONO[0]))),
+                                )
+                            })
+                            .when(needs_you > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-needs-you".into())
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
+                                        .bg(rgb(0xf59e0b)),
+                                )
+                            }),
+                    )
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_others_collapsed(cx)))
+                .into_any_element();
+        }
+        div()
+            .id("mono-rail-others-toggle")
+            .debug_selector(|| "mono-rail-others-toggle".into())
+            .role(Role::Button)
+            .aria_label(aria_label)
+            .aria_expanded(!collapsed)
+            .h(px(28.))
+            .when(original, |d| d.ml(px(6.)).mr_2())
+            .when(has_pinned, |d| d.mt(px(2.)))
+            .when(!collapsed, |d| d.mb_px())
+            .px_2()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(collapsed && any_active, |d| d.bg(content(0.08)))
+            .hover(|s| s.bg(content(0.08)))
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon(
+                            if collapsed {
+                                "chevron-right"
+                            } else {
+                                "chevron-down"
+                            },
+                            13.,
+                        )
+                        .text_color(content(0.45)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(content(if has_attention { 0.8 } else { 0.5 }))
+                            .child("Others"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(content(0.35))
+                            .child(count.to_string()),
+                    ),
+            )
+            .when(
+                collapsed && (working > 0 || needs_you > 0 || unread > 0),
+                |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .when(working > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-working".into())
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(rgb(working_color
+                                            .unwrap_or(monocode_core::mono::COLORS_MONO[0]))),
+                                )
+                            })
+                            .when(needs_you > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-needs-you".into())
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(rgb(0xf59e0b)),
+                                )
+                            })
+                            .when(unread > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-unread".into())
+                                        .h(px(16.))
+                                        .min_w(px(16.))
+                                        .px_1()
+                                        .rounded_full()
+                                        .bg(accent_color())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(0xffffff))
+                                        .child(if unread > 99 {
+                                            "99+".into()
+                                        } else {
+                                            unread.to_string()
+                                        }),
+                                )
+                            }),
+                    )
+                },
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_others_collapsed(cx)))
+            .into_any_element()
+    }
     fn rail_impl(
         &mut self,
         project: Option<String>,
@@ -1269,21 +1800,24 @@ impl Monos {
         if !self.prefs.monos {
             return div().into_any_element();
         }
-        let roster: Vec<_> = self
-            .roster
-            .monos
-            .iter()
-            .filter(|m| project.as_ref().is_none_or(|p| m.works_on(p)))
-            .cloned()
-            .collect();
-        self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        for mono in &roster {
-            self.rail_bounds.entry(mono.id.clone()).or_default();
-        }
-        let count = roster.len();
-        let has = count > 0;
+        let (pinned, others) = self.roster.visible_for(project.as_deref());
+        let pinned: Vec<Mono> = pinned.into_iter().cloned().collect();
+        let others: Vec<Mono> = others.into_iter().cloned().collect();
+        let others_collapsed = self.roster.others_collapsed;
+        let has = !pinned.is_empty() || !others.is_empty();
         if original && !has && compact {
             return div().into_any_element();
+        }
+        let mut visible_ids: Vec<String> = pinned.iter().map(|m| m.id.clone()).collect();
+        if !others_collapsed {
+            visible_ids.extend(others.iter().map(|m| m.id.clone()));
+        }
+        self.rail_ids = visible_ids;
+        let visible_set: HashSet<&str> = self.rail_ids.iter().map(String::as_str).collect();
+        self.rail_bounds
+            .retain(|id, _| visible_set.contains(id.as_str()));
+        for id in &self.rail_ids {
+            self.rail_bounds.entry(id.clone()).or_default();
         }
         let add_project = project.clone();
         let heading = if original {
@@ -1325,6 +1859,28 @@ impl Monos {
                     })),
             )
         });
+        let pinned_count = pinned.len();
+        let others_count = others.len();
+        let pinned_rows: Vec<AnyElement> = pinned
+            .into_iter()
+            .enumerate()
+            .map(|(index, mono)| {
+                self.render_rail_row(mono, original, compact, index + 1 < pinned_count, cx)
+            })
+            .collect();
+        let others_toggle = (!others.is_empty())
+            .then(|| self.render_others_toggle(&others, pinned_count > 0, original, compact, cx));
+        let others_rows: Vec<AnyElement> = if others_collapsed {
+            Vec::new()
+        } else {
+            others
+                .into_iter()
+                .enumerate()
+                .map(|(index, mono)| {
+                    self.render_rail_row(mono, original, compact, index + 1 < others_count, cx)
+                })
+                .collect()
+        };
         div()
             .when(!original, |d| d.px_2().pb_3())
             .when(original && !compact, |d| d.pb_2())
@@ -1358,190 +1914,9 @@ impl Monos {
                         })),
                 )
             })
-            .children(roster.into_iter().enumerate().map(|(index, mono)| {
-                let active = self.active.as_deref() == Some(&mono.id);
-                let state = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| v.read(cx).mono_status())
-                    .unwrap_or("idle");
-                let unread = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| {
-                        v.read(cx)
-                            .mono_rows(cx)
-                            .iter()
-                            .skip(mono.seen_rows)
-                            .filter(|r| {
-                                r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                // Like MonoRailSection, an open Mono has already been seen.
-                // Activity belongs on the mascot, rather than an idle dot at
-                // the end of every row.
-                let unread = if active { 0 } else { unread };
-                let label = if unread == 0 {
-                    format!("{}, {state}", mono.label())
-                } else {
-                    format!(
-                        "{}, {state}, {unread} new {}",
-                        mono.label(),
-                        if unread == 1 { "reply" } else { "replies" }
-                    )
-                };
-                let id = mono.id.clone();
-                let options = id.clone();
-                let context = id.clone();
-                let drag = id.clone();
-                let slot = self.rail_bounds[&id].clone();
-                div()
-                    .id(SharedString::from(format!("mono-rail-{id}")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("mono-rail-{id}")
-                    })
-                    .group("mono-rail-row")
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .h(px(32.))
-                    .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                    .when(original && !compact && index + 1 < count, |d| d.mb_px())
-                    .when(compact, |d| d.w(px(32.)))
-                    .px_2()
-                    .rounded_md()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .opacity(if active { 1. } else { 0.65 })
-                    .when(active, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(content(0.08)).opacity(1.))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .relative()
-                            .flex_shrink_0()
-                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
-                            .when(original, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(-2.))
-                                        .top(px(-2.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                        .bg(if state == "working" {
-                                            rgb(mono.color).into()
-                                        } else if state == "needs-you" {
-                                            accent_color()
-                                        } else {
-                                            content(0.3)
-                                        }),
-                                )
-                            }),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(unread > 0, |d| d.pr(px(24.)))
-                                .group_hover("mono-rail-row", |s| s.pr(px(24.)))
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(mono.label()),
-                        )
-                    })
-                    .when(unread > 0 && !compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover("mono-rail-row", |s| s.invisible())
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-unread-{id}")
-                                        })
-                                        .when(!original, |d| d.size(px(6.)))
-                                        .when(original, |d| {
-                                            d.h(px(16.))
-                                                .min_w(px(16.))
-                                                .px_1()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(10.))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(rgb(0xffffff))
-                                                .child(if unread > 99 {
-                                                    "99+".into()
-                                                } else {
-                                                    unread.to_string()
-                                                })
-                                        })
-                                        .rounded_full()
-                                        .bg(accent_color()),
-                                ),
-                        )
-                    })
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .invisible()
-                                .group_hover("mono-rail-row", |s| s.visible())
-                                .child(
-                                    icon_button("mono-options", "Mono options", "more-horizontal")
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-options-{id}")
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            cx.stop_propagation();
-                                            this.open_options(&options, None, w, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(slot.probe())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if std::mem::take(&mut this.skip_click) {
-                            return;
-                        }
-                        this.open(&id, w, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
-                            this.open_options(&context, Some(event.position), w, cx)
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
-                            this.skip_click = false;
-                            this.drag = Some((drag.clone(), event.position, None));
-                        }),
-                    )
-            }))
+            .children(pinned_rows)
+            .children(others_toggle)
+            .children(others_rows)
             // MonoRailSection owns its menu and background dialog; the Mono
             // view paints them instead while it is open.
             .when(self.current().is_none(), |d| {

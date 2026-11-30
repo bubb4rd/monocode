@@ -72,6 +72,8 @@ pub struct Mono {
     /// Durable per-card lifecycle outcomes (created, started habit, dismissed).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub card_outcomes: HashMap<String, CardOutcome>,
+    /// Pinned Monos stay at the top of the rail outside the collapsible Others section.
+    pub pinned: bool,
 }
 
 /// Durable lifecycle state for an inline proposal card in a Mono's chat.
@@ -158,6 +160,7 @@ impl Default for Mono {
             subsessions: None,
             created_from_card: None,
             card_outcomes: HashMap::new(),
+            pinned: false,
         }
     }
 }
@@ -358,6 +361,9 @@ pub struct Roster {
     pub hidden_sessions: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_requests: Vec<PeerRequest>,
+    /// Whether the unpinned "Others" section in the Mono rail is collapsed.
+    #[serde(default)]
+    pub others_collapsed: bool,
     /// Last observed desktop identities, for reconciling later desktop edits
     /// without discarding deliberate native edits or resurrecting deletions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -386,6 +392,7 @@ impl Roster {
         for mono in &mut roster.monos {
             mono.normalize();
         }
+        roster.partition_order();
         Ok(roster)
     }
     pub fn save(&self, store: &Store) -> Result<(), String> {
@@ -530,6 +537,62 @@ impl Roster {
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| m.session_id == Some(id))
     }
+    /// Keeps pinned Monos ahead of unpinned ones without changing relative
+    /// order within either section or touching project access.
+    pub fn partition_order(&mut self) {
+        let mut pinned = Vec::with_capacity(self.monos.len());
+        let mut others = Vec::new();
+        for mono in self.monos.drain(..) {
+            if mono.pinned {
+                pinned.push(mono);
+            } else {
+                others.push(mono);
+            }
+        }
+        pinned.extend(others);
+        self.monos = pinned;
+    }
+    /// Pins or unpins a Mono without changing its assigned projects.
+    /// Newly pinned Monos append to the pinned group; newly unpinned ones start
+    /// at the top of Others.
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> bool {
+        let Some(pos) = self.monos.iter().position(|m| m.id == id) else {
+            return false;
+        };
+        if self.monos[pos].pinned == pinned {
+            return false;
+        }
+        let mut mono = self.monos.remove(pos);
+        mono.pinned = pinned;
+        self.partition_order();
+        let insert_at = self.monos.iter().take_while(|m| m.pinned).count();
+        self.monos.insert(insert_at, mono);
+        true
+    }
+    pub fn set_others_collapsed(&mut self, collapsed: bool) -> bool {
+        if self.others_collapsed == collapsed {
+            return false;
+        }
+        self.others_collapsed = collapsed;
+        true
+    }
+    /// Monos visible for `project` (all Monos when `None`, or only assigned
+    /// Monos in Focused mode), split into `(pinned, others)` in display order.
+    pub fn visible_for(&self, project: Option<&str>) -> (Vec<&Mono>, Vec<&Mono>) {
+        let mut pinned = Vec::new();
+        let mut others = Vec::new();
+        for mono in &self.monos {
+            if project.is_some_and(|p| !mono.works_on(p)) {
+                continue;
+            }
+            if mono.pinned {
+                pinned.push(mono);
+            } else {
+                others.push(mono);
+            }
+        }
+        (pinned, others)
+    }
     pub fn reorder(&mut self, ids: &[String]) {
         let mut seen = HashSet::new();
         let ordered: Vec<_> = ids
@@ -543,6 +606,7 @@ impl Roster {
                 *mono = next.next().unwrap().clone();
             }
         }
+        self.partition_order();
     }
 }
 
