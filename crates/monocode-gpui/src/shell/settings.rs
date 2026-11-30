@@ -416,6 +416,9 @@ impl Shell {
                 let _ = this.update_in(cx, |this, window, cx| match result {
                     Ok(path) => {
                         this.workspace.preferences.chat_background = Some(path);
+                        this.workspace.preferences.chat_background_x = 0.5;
+                        this.workspace.preferences.chat_background_y = 0.5;
+                        this.workspace.preferences.chat_background_zoom = 1.;
                         this.persist(cx);
                         this.sync_settings(cx);
                         cx.notify();

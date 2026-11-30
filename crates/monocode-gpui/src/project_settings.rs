@@ -1,8 +1,8 @@
 //! TabGroupMenu's project appearance controls and ProjectBackgroundDialog.
 use crate::{
+    background_cropper::{BackgroundCropper, CropperEvent},
     input::{self, Input},
     popover::{Align, Anchor, AnchorSlot, popover},
-    project_background::ProjectBackground,
     theme::*,
 };
 use gpui::{
@@ -499,7 +499,7 @@ pub(crate) struct BackgroundDialog {
     project: String,
     appearance: ProjectAppearance,
     background: Background,
-    preview: Entity<ProjectBackground>,
+    cropper: Entity<BackgroundCropper>,
     focus: FocusHandle,
     sliders: [FocusHandle; 2],
     dragging: Option<bool>,
@@ -512,7 +512,7 @@ pub(crate) struct BackgroundDialog {
     effect_active: usize,
     effect_focus: FocusHandle,
     effect_trigger_focus: FocusHandle,
-    _preview_events: Subscription,
+    _cropper_events: Vec<Subscription>,
 }
 impl EventEmitter<Event> for BackgroundDialog {}
 impl Focusable for BackgroundDialog {
@@ -527,14 +527,32 @@ impl BackgroundDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let background = appearance.background.clone().unwrap_or_default();
-        let preview = cx.new(|_| ProjectBackground::preview());
-        let preview_events = cx.observe(&preview, |_, _, cx| cx.notify());
+        let cropper = cx.new(|cx| {
+            BackgroundCropper::new(
+                216.,
+                "background-dialog-preview",
+                "No background selected",
+                false,
+                cx,
+            )
+        });
+        let cropper_events = vec![
+            cx.observe(&cropper, |_, _, cx| cx.notify()),
+            cx.subscribe(&cropper, |this, _, event: &CropperEvent, cx| {
+                if let CropperEvent::FramingChanged { x, y, zoom } = *event {
+                    this.background.position_x = x;
+                    this.background.position_y = y;
+                    this.background.zoom = zoom;
+                    this.save(cx);
+                }
+            }),
+        ];
         Self {
             project,
             appearance,
             background,
-            preview,
-            _preview_events: preview_events,
+            cropper,
+            _cropper_events: cropper_events,
             bounds: AnchorSlot::default(),
             effect_anchor: AnchorSlot::default(),
             effect_region: AnchorSlot::default(),
@@ -594,6 +612,7 @@ impl BackgroundDialog {
                 match result {
                     Ok(Some(path)) => {
                         this.background.path = path;
+                        this.background.reset_framing();
                         this.save(cx);
                     }
                     Ok(None) => {}
@@ -611,6 +630,8 @@ impl BackgroundDialog {
         } else {
             self.background.session_opacity = value;
         }
+        self.cropper
+            .update(cx, |cropper, cx| cropper.set_preview_empty(empty, cx));
         self.save(cx);
     }
     pub(crate) fn measured_height(&self) -> Option<f32> {
@@ -1035,13 +1056,13 @@ impl Render for BackgroundDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_image = !self.background.path.is_empty();
         let settings = has_image.then(|| self.background.clone());
-        self.preview.update(cx, |preview, cx| {
-            preview.configure(settings, true, None, cx)
+        self.cropper.update(cx, |cropper, cx| {
+            cropper.configure(settings, cx);
         });
         let error = self
             .error
             .clone()
-            .or_else(|| self.preview.read(cx).error.clone());
+            .or_else(|| self.cropper.read(cx).preview_error(cx));
         div().id("project-background-dialog").debug_selector(||"project-background-dialog".into())
             .role(Role::Dialog).aria_label("Background Image").track_focus(&self.focus)
             .relative().min_h_0().max_h(px(window.viewport_size().height.as_f32()-34.))
@@ -1062,9 +1083,7 @@ impl Render for BackgroundDialog {
             .child(div().id("background-dialog-body").debug_selector(||"background-dialog-body".into())
                 .min_h_0().overflow_y_scroll().flex().flex_col().gap_5().p_4()
                 .child(div().flex_shrink_0().flex().flex_col()
-                    .child(div().debug_selector(||"background-dialog-preview".into()).h(px(162.)).flex_shrink_0().overflow_hidden().rounded(px(12.)).border_1().border_color(content(0.1))
-                        .bg(if self.background.effect==Effect::GradientBlur {rgb(0x171717).into()} else {content(0.05)})
-                        .child(div().relative().h(px(160.)).child(self.preview.clone()).when(!has_image,|d|d.flex().items_center().justify_center().child(div().text_size(px(12.)).text_color(content(0.4)).child("No background selected")))))
+                    .child(self.cropper.clone())
                     .child(button("choose-project-background",if self.busy{"Saving image…"}else if has_image{"Change image"}else{"Choose image"})
                         .mt_2().flex_shrink_0().on_click(cx.listener(|this,_,_,cx|this.choose(cx))))
                     .child(div().mt(px(6.)).text_size(px(11.)).line_height(px(17.875)).text_color(content(0.45))

@@ -539,6 +539,13 @@ impl SettingsView {
         let travel = (bounds.size.width.as_f32() - 12.).max(1.);
         let fraction = ((x - bounds.left()).as_f32() - 6.).clamp(0., travel) / travel;
         let value = min + ((max - min) as f32 * fraction).round() as u32;
+        if kind == SliderKind::BackgroundEmpty {
+            self.background_cropper
+                .update(cx, |cropper, cx| cropper.set_preview_empty(true, cx));
+        } else if kind == SliderKind::BackgroundSession {
+            self.background_cropper
+                .update(cx, |cropper, cx| cropper.set_preview_empty(false, cx));
+        }
         if kind.get(&self.prefs) != value {
             self.update(cx, |p| kind.set(p, value));
         }

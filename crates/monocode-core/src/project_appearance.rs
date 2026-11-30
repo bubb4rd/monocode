@@ -165,6 +165,12 @@ pub struct Background {
     pub scope: Scope,
     pub empty_opacity: f32,
     pub session_opacity: f32,
+    /// Horizontal focal point in 0..=1 (0.5 = centered).
+    pub position_x: f32,
+    /// Vertical focal point in 0..=1 (0.5 = centered).
+    pub position_y: f32,
+    /// Cover zoom multiplier in 1.0..=3.0 (1.0 = exact cover).
+    pub zoom: f32,
 }
 impl Default for Background {
     fn default() -> Self {
@@ -174,10 +180,16 @@ impl Default for Background {
             scope: Scope::All,
             empty_opacity: 0.24,
             session_opacity: 0.24,
+            position_x: 0.5,
+            position_y: 0.5,
+            zoom: 1.,
         }
     }
 }
 impl Background {
+    pub const MIN_ZOOM: f32 = 1.;
+    pub const MAX_ZOOM: f32 = 3.;
+
     pub fn normalize(&mut self) {
         for value in [&mut self.empty_opacity, &mut self.session_opacity] {
             *value = if value.is_finite() {
@@ -186,6 +198,28 @@ impl Background {
                 0.24
             };
         }
+        for position in [&mut self.position_x, &mut self.position_y] {
+            *position = if position.is_finite() {
+                position.clamp(0., 1.)
+            } else {
+                0.5
+            };
+        }
+        self.zoom = if self.zoom.is_finite() {
+            self.zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM)
+        } else {
+            Self::MIN_ZOOM
+        };
+    }
+    pub fn is_default_framing(&self) -> bool {
+        (self.position_x - 0.5).abs() < 0.001
+            && (self.position_y - 0.5).abs() < 0.001
+            && (self.zoom - Self::MIN_ZOOM).abs() < 0.001
+    }
+    pub fn reset_framing(&mut self) {
+        self.position_x = 0.5;
+        self.position_y = 0.5;
+        self.zoom = Self::MIN_ZOOM;
     }
     pub fn opacity(&self, empty: bool) -> f32 {
         if !empty && self.scope == Scope::Empty {
@@ -660,5 +694,30 @@ mod tests {
         let bad = directory.path().join("bad.png");
         std::fs::write(&bad, b"not an image").unwrap();
         assert!(import_image(&bad, &directory.path().join("assets"), "/project", false).is_err());
+    }
+    #[test]
+    fn background_framing_normalizes_and_defaults_for_legacy_json() {
+        let legacy: Background =
+            serde_json::from_str(r#"{"path":"a.png","effect":"dither","scope":"all"}"#).unwrap();
+        assert_eq!(legacy.position_x, 0.5);
+        assert_eq!(legacy.position_y, 0.5);
+        assert_eq!(legacy.zoom, 1.);
+        assert!(legacy.is_default_framing());
+
+        let mut custom = Background {
+            path: "a.png".into(),
+            position_x: -0.4,
+            position_y: f32::NAN,
+            zoom: 9.,
+            ..Default::default()
+        };
+        custom.normalize();
+        assert_eq!(custom.position_x, 0.);
+        assert_eq!(custom.position_y, 0.5);
+        assert_eq!(custom.zoom, Background::MAX_ZOOM);
+        assert!(!custom.is_default_framing());
+
+        custom.reset_framing();
+        assert!(custom.is_default_framing());
     }
 }

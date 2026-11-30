@@ -193,7 +193,7 @@ impl Shell {
         let width = 420f32.min(viewport.width.as_f32() - 24.);
         let (measured, popup_region, view): (_, _, gpui::AnyView) = match view {
             ProjectDialog::Background(view) => (
-                view.read(cx).measured_height().unwrap_or(622.),
+                view.read(cx).measured_height().unwrap_or(708.),
                 view.read(cx).popup_region(),
                 view.into(),
             ),
@@ -246,26 +246,7 @@ impl Shell {
         };
         let mut appearance = self.appearance(&path);
         if appearance.background.is_none() {
-            use monocode_core::project_appearance::{Background, Effect, Scope};
-            let p = &self.workspace.preferences;
-            appearance.background = p.chat_background.as_ref().map(|path| Background {
-                path: path.clone(),
-                effect: match p.chat_background_effect.as_str() {
-                    "dither" => Effect::Dither,
-                    "ascii" => Effect::Ascii,
-                    "halftone" => Effect::Halftone,
-                    "scanlines" => Effect::Scanlines,
-                    "gradient-blur" => Effect::GradientBlur,
-                    _ => Effect::None,
-                },
-                scope: if p.chat_background_scope == "empty" {
-                    Scope::Empty
-                } else {
-                    Scope::All
-                },
-                empty_opacity: p.chat_background_empty.clamp(5, 65) as f32 / 100.,
-                session_opacity: p.chat_background_session.clamp(5, 65) as f32 / 100.,
-            });
+            appearance.background = self.workspace.preferences.chat_background_settings();
         }
         let classic = self.workspace.boxy_layout();
         chat.update(cx, |session, cx| {
