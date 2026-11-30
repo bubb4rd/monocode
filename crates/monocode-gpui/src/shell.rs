@@ -559,6 +559,8 @@ enum PaneMark {
     Session(String, Option<i64>),
     /// A file's name, or `None` for changes and commits.
     File(Option<String>),
+    /// A pull request (`false`) or issue (`true`) tab.
+    PullRequest(bool),
     /// A Mono's mascot and colour.
     Mono(String, u32),
     /// A terminal pulled out of its dock.
@@ -2096,6 +2098,9 @@ impl Shell {
                     ReviewEvent::Comment(text) => {
                         let owner = this.workspace.session_for_pane(id);
                         this.add_to_chat(owner, text, cx);
+                    }
+                    ReviewEvent::StartSession { item, prompt } => {
+                        this.start_inbox_session(item.as_ref().clone(), prompt.clone(), cx);
                     }
                     ReviewEvent::Empty => this.close_review(id, cx),
                     ReviewEvent::DragPane(position) => {
@@ -7329,9 +7334,13 @@ impl Shell {
                 panes.push(TabPane {
                     key: (id, true),
                     title: t.label(),
-                    mark: PaneMark::File(
-                        matches!(t, crate::review::ReviewTab::File { .. }).then(|| t.label()),
-                    ),
+                    mark: match t {
+                        crate::review::ReviewTab::PullRequest { kind, .. } => {
+                            PaneMark::PullRequest(kind.as_deref() == Some("issue"))
+                        }
+                        crate::review::ReviewTab::File { .. } => PaneMark::File(Some(t.label())),
+                        _ => PaneMark::File(None),
+                    },
                 });
             }
         }
@@ -7361,6 +7370,16 @@ impl Shell {
                 crate::file_icons::file_type_icon(name, false, false, 14.)
             }
             PaneMark::File(None) => icon("git-compare", 14.).text_color(ink).into_any_element(),
+            PaneMark::PullRequest(issue) => icon(
+                if *issue {
+                    "circle-dot"
+                } else {
+                    "git-pull-request"
+                },
+                14.,
+            )
+            .text_color(ink)
+            .into_any_element(),
             PaneMark::Terminal => icon("terminal", 14.).text_color(ink).into_any_element(),
             PaneMark::Mono(mascot, color) => div()
                 .opacity(if active { 1. } else { 0.55 })
@@ -7545,6 +7564,19 @@ impl Shell {
                     .text_color(crate::tab_tile::tile_ink())
                     .into_any_element(),
             ),
+            PaneMark::PullRequest(issue) => (
+                Face::Neutral,
+                icon(
+                    if *issue {
+                        "circle-dot"
+                    } else {
+                        "git-pull-request"
+                    },
+                    14.,
+                )
+                .text_color(crate::tab_tile::tile_ink())
+                .into_any_element(),
+            ),
             PaneMark::Terminal => (
                 Face::Neutral,
                 icon("terminal", 14.)
@@ -7596,10 +7628,20 @@ impl Shell {
                 .text_size(px(12.))
                 .text_color(content(1.))
                 .child(if let Some(tab) = review {
-                    if matches!(tab, crate::review::ReviewTab::File { .. }) {
-                        crate::file_icons::file_type_icon(&tab.label(), false, false, 14.)
-                    } else {
-                        icon("git-compare", 14.).into_any_element()
+                    match tab {
+                        crate::review::ReviewTab::File { .. } => {
+                            crate::file_icons::file_type_icon(&tab.label(), false, false, 14.)
+                        }
+                        crate::review::ReviewTab::PullRequest { kind, .. } => icon(
+                            if kind.as_deref() == Some("issue") {
+                                "circle-dot"
+                            } else {
+                                "git-pull-request"
+                            },
+                            14.,
+                        )
+                        .into_any_element(),
+                        _ => icon("git-compare", 14.).into_any_element(),
                     }
                 } else {
                     provider_icon(&session.summary.provider, 14.).into_any_element()
@@ -8876,6 +8918,66 @@ impl Render for Shell {
                         && let Some(pane) = this.active_review(cx)
                     {
                         pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, event: &crate::inbox::OpenWorkItem, window, cx| {
+                    let cwd = this.git.read(cx).project().to_owned();
+                    if event.external {
+                        if let Some(url) = event.url.as_deref().filter(|u| !u.is_empty()) {
+                            cx.open_url(url);
+                            return;
+                        }
+                        let segment = if event.kind.as_deref() == Some("issue") {
+                            "issues"
+                        } else {
+                            "pull"
+                        };
+                        if let Some(repo) = event.repo.as_deref().filter(|r| !r.is_empty()) {
+                            cx.open_url(&format!(
+                                "https://github.com/{repo}/{segment}/{}",
+                                event.number
+                            ));
+                            return;
+                        }
+                        let number = event.number;
+                        let task = cx.background_executor().spawn(async move {
+                            monocode_core::inbox::github_repo_for_path(std::path::Path::new(&cwd))
+                        });
+                        cx.spawn(async move |_, cx| {
+                            if let Some(repo) = task.await {
+                                cx.update(|cx| {
+                                    cx.open_url(&format!(
+                                        "https://github.com/{repo}/{segment}/{number}"
+                                    ));
+                                });
+                            }
+                        })
+                        .detach();
+                        return;
+                    }
+                    if this.active_app_view.is_some() {
+                        this.close_app_view(window, cx);
+                    }
+                    let repo = event.repo.clone().unwrap_or_default();
+                    this.open_review(
+                        crate::review::ReviewTab::PullRequest {
+                            cwd,
+                            provider: "github".into(),
+                            repo,
+                            kind: event.kind.clone(),
+                            number: event.number,
+                            title: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    if this.mono_active(cx)
+                        && let Some(owner) = this.workspace.active
+                        && let Some(pane) = this.independent_file_pane(owner, cx)
+                    {
+                        this.open_file_pane(pane, window, cx);
                     }
                 }),
             )
@@ -13467,5 +13569,81 @@ mod tests {
             transcript.read_with(cx, |view, _| view.render_passes),
             before.2
         );
+    }
+
+    #[gpui::test]
+    fn open_work_item_opens_and_deduplicates_pr_tabs(cx: &mut TestAppContext) {
+        let (window, _, _id) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                shell.focus_active(window, cx);
+                window.dispatch_action(
+                    Box::new(crate::inbox::OpenWorkItem {
+                        repo: Some("acme/mono".into()),
+                        kind: Some("pr".into()),
+                        number: 5,
+                        url: None,
+                        external: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let review = shell
+                    .active_review(cx)
+                    .expect("OpenWorkItem should open a review pane beside the active session");
+                let state = &review.read(cx).state;
+                assert_eq!(state.tabs.len(), 1);
+                assert_eq!(state.active, 0);
+                assert!(matches!(
+                    &state.tabs[0],
+                    crate::review::ReviewTab::PullRequest {
+                        repo,
+                        number: 5,
+                        ..
+                    } if repo == "acme/mono"
+                ));
+            })
+            .unwrap();
+
+        // Opening a second PR adds a second tab; clicking #5 again focuses tab 0 without duplicating.
+        window
+            .update(visual, |_, window, cx| {
+                window.dispatch_action(
+                    Box::new(crate::inbox::OpenWorkItem {
+                        repo: Some("acme/mono".into()),
+                        kind: Some("pr".into()),
+                        number: 12,
+                        url: None,
+                        external: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_action(
+                    Box::new(crate::inbox::OpenWorkItem {
+                        repo: Some("ACME/MONO".into()),
+                        kind: None,
+                        number: 5,
+                        url: None,
+                        external: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let review = shell.active_review(cx).unwrap();
+                let state = &review.read(cx).state;
+                assert_eq!(state.tabs.len(), 2);
+                assert_eq!(state.active, 0);
+            })
+            .unwrap();
     }
 }

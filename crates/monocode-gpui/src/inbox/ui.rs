@@ -6,11 +6,14 @@ use gpui::{
     rgb,
 };
 
-fn action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     plain_action(id, label).hover(|s| s.bg(content(0.07)).text_color(content(1.)))
 }
 /// An [`action`] without its hover, for callers that set their own.
-fn plain_action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn plain_action(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     let id: SharedString = id.into();
     let label = label.into();
     div()
@@ -30,18 +33,22 @@ fn plain_action(id: impl Into<SharedString>, label: impl Into<SharedString>) -> 
         .child(label)
 }
 /// The green of the tick that confirms a copy.
-const COPIED: Hsla = Hsla {
+pub(super) const COPIED: Hsla = Hsla {
     h: 0.396,
     s: 0.72,
     l: 0.56,
     a: 1.,
 };
-const COPIED_POP: Duration = Duration::from_millis(260);
+pub(super) const COPIED_POP: Duration = Duration::from_millis(260);
 
-fn icon_action(id: impl Into<SharedString>, label: &str, name: &'static str) -> Stateful<Div> {
+pub(super) fn icon_action(
+    id: impl Into<SharedString>,
+    label: &str,
+    name: &'static str,
+) -> Stateful<Div> {
     icon_action_ink(id, label, name, content(0.7))
 }
-fn icon_action_ink(
+pub(super) fn icon_action_ink(
     id: impl Into<SharedString>,
     label: &str,
     name: &'static str,
@@ -49,7 +56,7 @@ fn icon_action_ink(
 ) -> Stateful<Div> {
     icon_action_with(id, label, action_icon(name, ink), ink)
 }
-fn icon_action_with(
+pub(super) fn icon_action_with(
     id: impl Into<SharedString>,
     label: &str,
     glyph: impl IntoElement,
@@ -80,7 +87,7 @@ fn icon_action_with(
         .child(glyph)
         .child(label.to_owned())
 }
-fn action_icon(name: &'static str, ink: Hsla) -> gpui::Svg {
+pub(super) fn action_icon(name: &'static str, ink: Hsla) -> gpui::Svg {
     icon(name, 14.).text_color(ink)
 }
 pub(crate) fn relative_time(iso: &str) -> String {
@@ -124,7 +131,7 @@ pub(crate) fn relative_time(iso: &str) -> String {
         }
     }
 }
-fn review_label(state: &str) -> String {
+pub(super) fn review_label(state: &str) -> String {
     match state.trim().to_uppercase().as_str() {
         "APPROVED" => "Approved".into(),
         "CHANGES_REQUESTED" => "Changes requested".into(),
@@ -135,13 +142,13 @@ fn review_label(state: &str) -> String {
         _ => state.replace('_', " ").to_lowercase(),
     }
 }
-fn failed_check(state: &str) -> bool {
+pub(super) fn failed_check(state: &str) -> bool {
     matches!(
         state.to_lowercase().as_str(),
         "failure" | "failed" | "error" | "timed_out" | "cancelled" | "action_required"
     )
 }
-fn review_event(comment: &model::Comment) -> bool {
+pub(super) fn review_event(comment: &model::Comment) -> bool {
     comment.kind == "review" && comment.body.trim().is_empty() && comment.replies.is_empty()
 }
 #[derive(Clone)]
@@ -151,11 +158,11 @@ pub(super) enum Activity {
 }
 #[derive(Default)]
 pub(super) struct SummaryRows {
-    revision: u64,
-    discussion: bool,
-    keys: Vec<SharedString>,
+    pub(super) revision: u64,
+    pub(super) discussion: bool,
+    pub(super) keys: Vec<SharedString>,
 }
-fn timeline_event(name: &str, action: &str, time: &str) -> Div {
+pub(super) fn timeline_event(name: &str, action: &str, time: &str) -> Div {
     div()
         .h(px(20.))
         .min_w_0()
@@ -219,7 +226,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .text_color(content(0.4))
         .child(text.into())
 }
-fn message(text: impl Into<SharedString>) -> Div {
+pub(super) fn message(text: impl Into<SharedString>) -> Div {
     div()
         .p(px(12.))
         .text_size(px(12.))
@@ -227,10 +234,10 @@ fn message(text: impl Into<SharedString>) -> Div {
         .text_color(content(0.5))
         .child(text.into())
 }
-fn error(text: impl Into<SharedString>) -> Div {
+pub(super) fn error(text: impl Into<SharedString>) -> Div {
     message(text).text_color(rgb(0xf87171))
 }
-fn provider_mark(provider: &str) -> gpui::Svg {
+pub(super) fn provider_mark(provider: &str) -> gpui::Svg {
     let (path, color) = match provider {
         "linear" => ("inbox-linear", content(0.8)),
         "jira" => ("inbox-jira", rgb(0x2684ff).into()),
@@ -240,7 +247,7 @@ fn provider_mark(provider: &str) -> gpui::Svg {
     };
     icon(path, 14.).text_color(color)
 }
-fn status_color(item: &Item) -> Hsla {
+pub(super) fn status_color(item: &Item) -> Hsla {
     match item.status() {
         "Merged" => rgb(0xa78bfa).into(),
         "Closed" => rgb(0xf87171).into(),
@@ -248,7 +255,7 @@ fn status_color(item: &Item) -> Hsla {
         _ => rgb(0x4ade80).into(),
     }
 }
-fn status_icon(item: &Item) -> &'static str {
+pub(super) fn status_icon(item: &Item) -> &'static str {
     if item.kind == "pr" {
         "git-pull-request"
     } else if item.status() == "Closed" {
@@ -306,7 +313,7 @@ fn project_name(path: &std::path::Path) -> String {
         .into_owned()
 }
 
-fn label_badge(label: &model::Label, compact: bool) -> Div {
+pub(super) fn label_badge(label: &model::Label, compact: bool) -> Div {
     let color = u32::from_str_radix(label.color.trim().trim_start_matches('#'), 16)
         .ok()
         .filter(|_| label.color.trim().trim_start_matches('#').len() == 6);
@@ -328,7 +335,7 @@ fn label_badge(label: &model::Label, compact: bool) -> Div {
 }
 
 #[derive(Clone, Copy)]
-enum CommentStyle {
+pub(super) enum CommentStyle {
     Plain,
     Timeline,
     Reply,

@@ -262,6 +262,7 @@ import {
   openCommitTab,
   newAgentTab,
   openEditorTab,
+  openPullRequestTab,
   openSessionChangesTab,
   pinEditorFile,
   openWorkspaceFile,
@@ -274,12 +275,14 @@ import {
   siblingLeafId,
   splitPane,
   surfacePanes,
+  updatePullRequestTab,
   updateTerminalTab,
   withSurfacePanes,
   type EditorPane,
   type FilePaneTab,
   type FocusDir,
   type PaneEdge,
+  type PullRequestTabSource,
   type SplitDir,
   type WorkspaceTab,
 } from "../features/workspace/model/layout";
@@ -751,7 +754,14 @@ import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProj
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
 import { inboxAskKey, inboxAskPrompt } from "../features/inbox/model/inboxAsk";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { parseGithubWorkItemUrl } from "../features/files/model/prReferences";
 import {
+  OpenWorkItemContext,
+  type OpenWorkItemRequest,
+} from "../features/inbox/model/openWorkItemContext";
+import {
+  githubRepo,
   githubWorkItemThread,
   inboxComposerCard,
   type InboxItem,
@@ -3430,6 +3440,80 @@ function Workspace({
       );
     },
     [],
+  );
+
+  const onUpdatePullRequestTab = useCallback(
+    (fileId: string, patch: Partial<PullRequestTabSource>) => {
+      setTabs((prev) =>
+        prev.map((tab) => updatePullRequestTab(tab, fileId, patch)),
+      );
+    },
+    [],
+  );
+
+  const onOpenWorkItem = useCallback(
+    (request: OpenWorkItemRequest) => {
+      const cwd =
+        request.cwd?.trim() || gitCwdRef.current || sidebarCwdRef.current;
+      const segment = request.kind === "issue" ? "issues" : "pull";
+      if (request.external) {
+        const directUrl =
+          request.url?.trim() ||
+          (request.repo?.trim()
+            ? `https://github.com/${request.repo.trim()}/${segment}/${request.number}`
+            : "");
+        if (directUrl) {
+          void openUrl(directUrl).catch((error) => {
+            console.error("Failed to open GitHub work item:", error);
+          });
+          return;
+        }
+        if (cwd) {
+          void githubRepo(cwd)
+            .then((repo) => {
+              const trimmed = repo.trim();
+              if (!trimmed) return;
+              return openUrl(
+                `https://github.com/${trimmed}/${segment}/${request.number}`,
+              );
+            })
+            .catch((error) => {
+              console.error("Failed to resolve GitHub repository:", error);
+            });
+        }
+        return;
+      }
+
+      setFilePickerOpen(false);
+      setSettingsOpen(false);
+      setSearchViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      setInboxViewOpen(false);
+      if (monoViewIdRef.current) closeMonoView();
+
+      const targetTabId = activeTabIdRef.current;
+      setTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === targetTabId
+            ? openPullRequestTab(
+                tab,
+                cwd,
+                {
+                  repo: request.repo,
+                  kind: request.kind,
+                  number: request.number,
+                  url: request.url,
+                },
+                sidebarCwdRef.current,
+              )
+            : tab,
+        ),
+      );
+      setProjectTerminalFocused(false);
+      setComposerFocused(false);
+    },
+    [closeMonoView],
   );
 
   const onToggleRunningTerminal = useCallback(
@@ -12228,9 +12312,21 @@ function Workspace({
         sessionsRef.current.find((session) => session.id === sessionId)?.cwd ??
         history.find((session) => session.id === sessionId)?.cwd ??
         sidebarCwd;
+      const githubWork = parseGithubWorkItemUrl(item.url);
       void onSelectHistorySession(sessionId).then(() => {
         if (linkedWorkItemPanelRequest.current !== request) return;
         if (!sessionsRef.current.some((session) => session.id === sessionId)) {
+          return;
+        }
+        if (githubWork) {
+          closeLinkedWorkItemPanel(sessionId);
+          onOpenWorkItem({
+            repo: githubWork.repo,
+            kind: githubWork.kind,
+            number: githubWork.number,
+            url: item.url,
+            cwd,
+          });
           return;
         }
         setLinkedWorkItemPanels((current) => {
@@ -12243,7 +12339,13 @@ function Workspace({
         });
       });
     },
-    [history, onSelectHistorySession, sidebarCwd],
+    [
+      closeLinkedWorkItemPanel,
+      history,
+      onOpenWorkItem,
+      onSelectHistorySession,
+      sidebarCwd,
+    ],
   );
 
   const onLeaveInbox = useCallback(() => {
@@ -14161,6 +14263,7 @@ function Workspace({
     );
 
   return (
+    <OpenWorkItemContext.Provider value={onOpenWorkItem}>
     <SessionStateContext.Provider value={sessionState}>
     <OrchestrationActions.Provider value={orchestrationActions}>
       <OrchestrationWorkers.Provider value={orchestrationWorkers}>
@@ -14351,6 +14454,7 @@ function Workspace({
                                         }
                                         layout={tab.layout}
                                         sessions={sessions}
+                                        repairSessions={repairSessions}
                                         editorPanes={[
                                           ...tab.editorPanes,
                                           ...(tab.terminalPanes ?? []),
@@ -14397,6 +14501,11 @@ function Workspace({
                                         onTerminalMetaChange={
                                           onTerminalMetaChange
                                         }
+                                        onUpdatePullRequestTab={
+                                          onUpdatePullRequestTab
+                                        }
+                                        onRepairChecks={onRepairChecks}
+                                        onOpenSession={onOpenInboxSession}
                                       />
                                     </div>
                                   </div>
@@ -14806,6 +14915,7 @@ function Workspace({
       </OrchestrationWorkers.Provider>
     </OrchestrationActions.Provider>
     </SessionStateContext.Provider>
+    </OpenWorkItemContext.Provider>
   );
 }
 function conversationTitle(session: Session): string {
@@ -14922,18 +15032,24 @@ function toTitleTab(
       ? `terminal:${file.id}`
       : file.plan
         ? `plan:${file.plan.blockId}`
-        : file.releaseNotes
-          ? `release-notes:${file.releaseNotes.version}`
-          : file.path;
+        : file.pullRequest
+          ? `pr:${file.pullRequest.repo?.toLowerCase() ?? file.cwd}:${file.pullRequest.number}`
+          : file.releaseNotes
+            ? `release-notes:${file.releaseNotes.version}`
+            : file.path;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
     files.push(
       file.plan?.title?.trim() ||
-        (file.releaseNotes
-          ? releaseNotesTitle(file.releaseNotes.version)
-          : file.terminal
-            ? terminalTabLabel(file)
-            : basename(file.path)),
+        (file.pullRequest
+          ? file.pullRequest.title?.trim()
+            ? `#${file.pullRequest.number} ${file.pullRequest.title.trim()}`
+            : `#${file.pullRequest.number}`
+          : file.releaseNotes
+            ? releaseNotesTitle(file.releaseNotes.version)
+            : file.terminal
+              ? terminalTabLabel(file)
+              : basename(file.path)),
     );
   };
   const focusedPane =
