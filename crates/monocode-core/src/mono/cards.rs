@@ -274,6 +274,23 @@ pub fn mono_proposal_card(
     card
 }
 
+/// The start of a peer's answer for its card, followed by `…` when cut. Lines
+/// are bounded too, since a short answer can still be very tall. The whole
+/// answer stays in `PeerRequest::answer` and the message relayed to the asker.
+pub fn peer_answer_preview(answer: &str) -> String {
+    const MAX_CHARS: usize = 1_200;
+    const MAX_LINES: usize = 20;
+    let chars = answer.char_indices().nth(MAX_CHARS).map(|(at, _)| at);
+    let lines = answer
+        .match_indices('\n')
+        .nth(MAX_LINES - 1)
+        .map(|(at, _)| at);
+    match chars.into_iter().chain(lines).min() {
+        Some(end) => format!("{}…", answer[..end].trim_end()),
+        None => answer.into(),
+    }
+}
+
 /// Builds the persisted `"mono-card"` JSON payload for an inter-Mono `monos.ask` or `monos.handoff`.
 pub fn peer_request_card(req: &super::PeerRequest) -> Value {
     let purpose = match req.purpose {
@@ -297,7 +314,7 @@ pub fn peer_request_card(req: &super::PeerRequest) -> Value {
         "status": status,
     });
     if let Some(answer) = &req.answer {
-        card["answer"] = json!(answer);
+        card["answer"] = json!(peer_answer_preview(answer));
     }
     card
 }
@@ -342,6 +359,23 @@ mod tests {
             12
         );
         assert!(parse(&json!({"type":"habit","name":"Report","instructions":"Report builds","schedule":{"kind":"daily","time":"09:00"}})).is_ok());
+    }
+
+    #[test]
+    fn peer_answer_preview_bounds_length_and_height() {
+        let short = "First paragraph.\n\nSecond paragraph.";
+        assert_eq!(peer_answer_preview(short), short);
+        // Exactly at each limit nothing is cut.
+        let wide = "é".repeat(1_200);
+        assert_eq!(peer_answer_preview(&wide), wide);
+        let tall = vec!["x"; 20].join("\n");
+        assert_eq!(peer_answer_preview(&tall), tall);
+
+        assert_eq!(peer_answer_preview(&format!("{wide}é")), format!("{wide}…"));
+        assert_eq!(
+            peer_answer_preview(&format!("{tall}\nx")),
+            format!("{tall}…")
+        );
     }
 
     #[test]

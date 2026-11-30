@@ -3291,6 +3291,217 @@ fn monos_ask_and_handoff_coordinate_peers_enforce_guards_and_settle_cards(cx: &m
     assert!(burst_err.contains("Maximum peer requests"), "{burst_err}");
 }
 
+/// A second Mono named Reviewer with a question from `s.id` pending. Returns
+/// the Reviewer's ID, the request's ID and its card's ID.
+fn pending_question(s: &Setup, cx: &mut TestAppContext) -> (String, String, String) {
+    let peer_id = s.manager.update(cx, |m, cx| {
+        m.pause_dispatch = true;
+        m.roster.get_mut(&s.id).unwrap().name = "Lead".into();
+        let proposal = monocode_core::mono::MonoProposal {
+            name: "Reviewer".into(),
+            purpose: "Audit security and regressions".into(),
+            projects: vec![s.project.clone()],
+            ..Default::default()
+        };
+        let peer_id = m
+            .roster
+            .create_from_proposal("seed-card", &proposal)
+            .unwrap()
+            .id
+            .clone();
+        m.ensure_chat(&peer_id, cx);
+        peer_id
+    });
+    cx.run_until_parked();
+    let asked = call(
+        s,
+        "ask-reviewer",
+        "monos.ask",
+        json!({"to": "Reviewer", "subject": "Check auth diff", "body": "Any regression?"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let text = |key: &str| asked[key].as_str().unwrap().to_string();
+    (peer_id, text("requestId"), text("cardId"))
+}
+
+/// The stored answer, the message relayed to the asker, and the asker's card.
+fn settled_question(
+    s: &Setup,
+    request_id: &str,
+    cx: &mut TestAppContext,
+) -> (String, String, Value) {
+    s.manager.read_with(cx, |m, cx| {
+        let request = m
+            .roster
+            .peer_requests
+            .iter()
+            .find(|r| r.id == request_id)
+            .unwrap();
+        assert_eq!(request.status, monocode_core::mono::PeerStatus::Answered);
+        let relay = m
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .outbox
+            .iter()
+            .find(|msg| msg.internal && msg.text.starts_with("[Mono answer from Reviewer]"))
+            .expect("an answered question must wake the asking Mono");
+        let card = m.chats[&s.id]
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .filter(|row| row.role == "mono-card")
+            .find_map(|row| {
+                serde_json::from_str::<Value>(&row.text)
+                    .ok()
+                    .filter(|card| card["requestId"] == request_id)
+            })
+            .expect("mono-request card in transcript");
+        (request.answer.clone().unwrap(), relay.text.clone(), card)
+    })
+}
+
+#[gpui::test]
+fn finished_peer_turn_relays_its_whole_reply_and_clips_only_the_notification(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let (peer_id, request_id, _) = pending_question(&s, cx);
+    let first = "The token refresh path is sound. ".repeat(12);
+    let first = first.trim();
+    let answer = format!("{first}\n\nSecond paragraph.\n\n- One caveat\n- Another caveat");
+    assert!(first.chars().count() > 240);
+
+    let notified = Arc::new(Mutex::new(Vec::new()));
+    let seen = notified.clone();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&s.manager, move |_, event: &NotificationFinished, _| {
+            seen.lock().unwrap().push(event.body.clone());
+        })
+    });
+    let chat = s.manager.read_with(cx, |m, _| m.chats[&peer_id].clone());
+    s.manager.update(cx, |m, cx| {
+        let message = m
+            .roster
+            .get(&peer_id)
+            .unwrap()
+            .outbox
+            .iter()
+            .find(|msg| msg.peer_request_id.as_deref() == Some(request_id.as_str()))
+            .unwrap()
+            .clone();
+        let transcript = chat.read(cx).transcript.clone();
+        transcript.update(cx, |t, cx| {
+            let mut earlier = monocode_core::transcript::Transcript::default();
+            for (role, text) in [
+                ("user", "Private question"),
+                ("assistant", "Private answer."),
+            ] {
+                earlier.begin(role);
+                earlier.append(text);
+            }
+            t.patch(0, earlier.rows, cx);
+            // The prompt row gets its role from the same path a real send uses.
+            let settings = Settings {
+                internal_message: message.internal,
+                ..Default::default()
+            };
+            t.submit_prompt(&message.text, &settings, cx);
+            let prompt = t.source_rows().iter().rfind(|row| row.is_prompt()).unwrap();
+            assert_eq!(prompt.role, "mono-system");
+            let mut reply = monocode_core::transcript::Transcript::default();
+            for (role, text) in [
+                ("assistant", "Let me check."),
+                ("tool", "{}"),
+                ("assistant", answer.as_str()),
+            ] {
+                reply.begin(role);
+                reply.append(text);
+            }
+            // Replaces the empty assistant row the send opened.
+            t.patch(t.source_rows().len() - 1, reply.rows, cx);
+        });
+        m.inflight.insert(peer_id.clone(), message);
+    });
+    chat.update(cx, |chat, cx| {
+        assert!(!chat.busy);
+        assert!(chat.external_outcome(cx).0, "the turn must have succeeded");
+        cx.emit(SessionChanged);
+    });
+    cx.run_until_parked();
+
+    let (stored, relay, card) = settled_question(&s, &request_id, cx);
+    assert_eq!(stored, answer);
+    assert_eq!(
+        relay,
+        format!(
+            "[Mono answer from Reviewer]\nSubject: Check auth diff\n\n{answer}\n\nUse this answer to continue or finish your response to the user."
+        )
+    );
+    assert_eq!(card["answer"], answer.as_str());
+
+    let notified = notified.lock().unwrap();
+    assert_eq!(notified.len(), 1);
+    assert_eq!(notified[0].encode_utf16().count(), 240);
+    assert_eq!(
+        notified[0],
+        crate::notifications::delivery::clip_body(&answer)
+    );
+    assert!(notified[0].ends_with('…'));
+}
+
+#[gpui::test]
+fn long_peer_answer_is_capped_for_the_relay_and_previewed_on_its_card(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (peer_id, request_id, card_id) = pending_question(&s, cx);
+    // Multibyte, so a byte-based cap would cut a different amount.
+    let reply = "é finding\n\n".repeat(700);
+    let capped: String = reply.chars().take(6_000).collect();
+    assert!(reply.trim().chars().count() > 6_000);
+    s.manager.update(cx, |m, cx| {
+        m.settle_peer_request(&peer_id, &request_id, true, reply, cx)
+    });
+    cx.run_until_parked();
+
+    let (stored, relay, card) = settled_question(&s, &request_id, cx);
+    assert_eq!(stored.chars().count(), 6_000);
+    assert_eq!(stored, capped);
+    assert_eq!(
+        relay,
+        format!(
+            "[Mono answer from Reviewer]\nSubject: Check auth diff\n\n{capped}\n\nUse this answer to continue or finish your response to the user."
+        )
+    );
+    let preview = monocode_core::mono::cards::peer_answer_preview(&capped);
+    assert!(preview.ends_with('…'));
+    assert_eq!(card["answer"], preview.as_str());
+
+    // Expanded, the card stays a bounded height: about 20 lines of answer.
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.open(&s.id, window, cx));
+            s.manager.update(cx, |m, cx| m.dismiss_settings(window, cx));
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let selector: &'static str = format!("mono-request-card-{card_id}").leak();
+    let collapsed = visual.debug_bounds(selector).unwrap().size.height;
+    let toggle = visual.debug_bounds("mono-request-toggle").unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let expanded = visual.debug_bounds(selector).unwrap().size.height;
+    assert!(expanded > collapsed, "{expanded:?} vs {collapsed:?}");
+    assert!(expanded < px(700.), "{expanded:?}");
+}
+
 #[gpui::test]
 fn variation_b_v2_cards_render_and_handle_proposal_edit_and_multi_choice(cx: &mut TestAppContext) {
     let s = setup(cx);

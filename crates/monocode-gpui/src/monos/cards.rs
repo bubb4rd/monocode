@@ -2085,7 +2085,7 @@ impl Monos {
                         value["toMonoName"] = json!(peer.label());
                     }
                     if let Some(answer) = &req.answer {
-                        value["answer"] = json!(answer);
+                        value["answer"] = json!(mono::cards::peer_answer_preview(answer));
                     }
                 }
             } else if value["type"] == "document" {
