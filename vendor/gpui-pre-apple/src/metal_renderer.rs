@@ -2256,7 +2256,7 @@ pub fn text_reveal_marker(begin: bool, start: f32, end: f32) -> Hsla {
     }
 }
 /// A source-image layer with a view-local fade, four rounded corners and
-/// optional Haze or Fine IGN Dither. Give the marker a 1px left border to carry
+/// optional Haze or Bayer Dither. Give the marker a 1px left border to carry
 /// the display scale.
 pub fn background_mask_marker(
     begin: bool,
