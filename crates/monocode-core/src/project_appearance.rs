@@ -424,7 +424,7 @@ fn effect_pixels(
     const DITHER_STEPS: f32 = 3.;
     let ign = |x: u32, y: u32| {
         let v = (0.06711056 * x as f32 + 0.00583715 * y as f32).fract();
-        (52.9829189 * v).fract()
+        (52.982_918 * v).fract()
     };
     const GLYPHS: [[u8; 7]; 10] = [
         [0, 0, 0, 0, 0, 0, 0],
@@ -530,7 +530,7 @@ mod tests {
         let mut saw_high = false;
         for (x, y, pixel) in result.enumerate_pixels() {
             let v = (0.06711056 * x as f32 + 0.00583715 * y as f32).fract();
-            let thresh = (52.9829189 * v).fract();
+            let thresh = (52.982_918 * v).fract();
             let high = (210. / 255. * 3. + thresh).floor() >= 3.;
             let expected = if high {
                 saw_high = true;
