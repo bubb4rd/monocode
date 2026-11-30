@@ -799,7 +799,10 @@ mod tests {
         assert_eq!(z, 2.);
         let zoomed = framed_image_bounds(viewport, wide_image, zx, zy, z);
         // Before zoom: center of viewport (x=210) sampled image x = (210 - (10 - 100)) / 800 = 300/800 = 0.375.
-        let before_u = (viewport.center().x - framed_image_bounds(viewport, wide_image, 0.25, 0.5, 1.).origin.x)
+        let before_u = (viewport.center().x
+            - framed_image_bounds(viewport, wide_image, 0.25, 0.5, 1.)
+                .origin
+                .x)
             / px(800.);
         let after_u = (viewport.center().x - zoomed.origin.x) / zoomed.size.width;
         assert!((before_u - after_u).abs() < 1e-5);

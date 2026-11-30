@@ -6,12 +6,12 @@ pub(crate) mod login;
 mod transfer;
 pub use identity::Identity;
 pub use login::arguments as login_arguments;
-pub use login::{AuthAction, authenticate};
+pub use login::{authenticate, AuthAction};
 mod processes;
 #[cfg(test)]
 mod tests;
 pub use processes::stop_processes;
-pub(crate) use processes::{Tracked, track};
+pub(crate) use processes::{track, Tracked};
 
 use crate::provider::Kind;
 use serde::{Deserialize, Serialize};

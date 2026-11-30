@@ -10908,7 +10908,9 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 shell.sessions[&b].update(cx, |session, cx| {
-                    session.transcript.update(cx, |t, cx| t.patch(0, vec![], cx));
+                    session
+                        .transcript
+                        .update(cx, |t, cx| t.patch(0, vec![], cx));
                     cx.notify();
                 });
             })

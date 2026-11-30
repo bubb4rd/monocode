@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { LinearGradient } from "expo-linear-gradient";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { useSharedValue } from "react-native-reanimated";
 
 import { Icon } from "@/ui/Icon";
 import { radii, themedStyles, useColors } from "@/ui/theme";
@@ -54,30 +55,21 @@ export function BackgroundCropPreview({
   const window = useWindowDimensions();
   const normalized = normalizeFraming(framing);
 
-  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(
-    null,
-  );
+  const [measured, setMeasured] = useState<{
+    uri: string;
+    width: number;
+    height: number;
+  } | null>(null);
   const [active, setActive] = useState(false);
 
-  const framingRef = useRef(normalized);
-  framingRef.current = normalized;
-  const onFramingChangeRef = useRef(onFramingChange);
-  onFramingChangeRef.current = onFramingChange;
-  const onInteractionChangeRef = useRef(onInteractionChange);
-  onInteractionChangeRef.current = onInteractionChange;
-
-  const panStartRef = useRef(normalized);
-  const pinchStartRef = useRef(normalized);
-
   useEffect(() => {
-    setImageSize(null);
     if (!sourceUri) return;
     let cancelled = false;
     Image.getSize(
       sourceUri,
       (width, height) => {
         if (!cancelled && width > 0 && height > 0) {
-          setImageSize({ width, height });
+          setMeasured({ uri: sourceUri, width, height });
         }
       },
       () => {},
@@ -92,9 +84,23 @@ export function BackgroundCropPreview({
     window.height > 0 ? Math.min(0.85, Math.max(0.42, window.width / window.height)) : 0.46;
   const frameHeight = PREVIEW_HEIGHT - 24;
   const frameWidth = Math.round(frameHeight * screenAspect);
-  const measuredImage = imageSize ?? { width: frameWidth, height: frameHeight };
-  const imageSizeRef = useRef(measuredImage);
-  imageSizeRef.current = measuredImage;
+  const measuredImage = useMemo(
+    () =>
+      measured && measured.uri === sourceUri
+        ? { width: measured.width, height: measured.height }
+        : { width: frameWidth, height: frameHeight },
+    [measured, sourceUri, frameWidth, frameHeight],
+  );
+
+  const framingVal = useSharedValue(normalized);
+  const imageSizeVal = useSharedValue(measuredImage);
+  const panStartVal = useSharedValue(normalized);
+  const pinchStartVal = useSharedValue(normalized);
+
+  useEffect(() => {
+    framingVal.set(normalized);
+    imageSizeVal.set(measuredImage);
+  }, [framingVal, imageSizeVal, normalized, measuredImage]);
 
   const frameRect = framedImageRect(
     frameWidth,
@@ -110,38 +116,38 @@ export function BackgroundCropPreview({
       .runOnJS(true)
       .minDistance(2)
       .onBegin(() => {
-        panStartRef.current = framingRef.current;
+        panStartVal.set(framingVal.get());
         setActive(true);
-        onInteractionChangeRef.current?.(true);
+        onInteractionChange?.(true);
       })
       .onUpdate((event) => {
-        const img = imageSizeRef.current;
+        const img = imageSizeVal.get();
         const next = panFraming(
           frameWidth,
           frameHeight,
           img.width,
           img.height,
-          panStartRef.current,
+          panStartVal.get(),
           event.translationX,
           event.translationY,
         );
-        onFramingChangeRef.current(next);
+        onFramingChange(next);
       })
       .onFinalize(() => {
         setActive(false);
-        onInteractionChangeRef.current?.(false);
+        onInteractionChange?.(false);
       });
 
     const pinch = Gesture.Pinch()
       .runOnJS(true)
       .onBegin(() => {
-        pinchStartRef.current = framingRef.current;
+        pinchStartVal.set(framingVal.get());
         setActive(true);
-        onInteractionChangeRef.current?.(true);
+        onInteractionChange?.(true);
       })
       .onUpdate((event) => {
-        const img = imageSizeRef.current;
-        const start = pinchStartRef.current;
+        const img = imageSizeVal.get();
+        const start = pinchStartVal.get();
         const nextZoom = clampZoom(start.zoom * event.scale);
         const next = zoomFraming(
           frameWidth,
@@ -153,11 +159,11 @@ export function BackgroundCropPreview({
           frameWidth / 2,
           frameHeight / 2,
         );
-        onFramingChangeRef.current(next);
+        onFramingChange(next);
       })
       .onFinalize(() => {
         setActive(false);
-        onInteractionChangeRef.current?.(false);
+        onInteractionChange?.(false);
       });
 
     const doubleTap = Gesture.Tap()
@@ -166,11 +172,20 @@ export function BackgroundCropPreview({
       .onEnd((_event, success) => {
         if (!success) return;
         void Haptics.selectionAsync();
-        onFramingChangeRef.current(DEFAULT_FRAMING);
+        onFramingChange(DEFAULT_FRAMING);
       });
 
     return Gesture.Simultaneous(pan, pinch, doubleTap);
-  }, [frameWidth, frameHeight]);
+  }, [
+    frameWidth,
+    frameHeight,
+    framingVal,
+    imageSizeVal,
+    panStartVal,
+    pinchStartVal,
+    onFramingChange,
+    onInteractionChange,
+  ]);
 
   if (!sourceUri) {
     return (
@@ -325,7 +340,7 @@ const useStyles = themedStyles((colors) => ({
     backgroundColor: "rgba(255,255,255,0.35)",
   },
   silhouette: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: "space-between",
     alignItems: "center",
     paddingTop: 72,
@@ -360,7 +375,7 @@ const useStyles = themedStyles((colors) => ({
     opacity: 0.72,
   },
   busyOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
   },

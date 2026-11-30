@@ -767,14 +767,16 @@ mod tests {
         assert!(visual.debug_bounds("provider-status").is_none());
 
         visual.simulate_click(resume.center(), Default::default());
-        assert!(window
-            .update(visual, |v, _, _| v
-                .settings
-                .usage_limit
-                .as_ref()
+        assert!(
+            window
+                .update(visual, |v, _, _| v
+                    .settings
+                    .usage_limit
+                    .as_ref()
+                    .unwrap()
+                    .resume_at_reset)
                 .unwrap()
-                .resume_at_reset)
-            .unwrap());
+        );
         assert!(
             locked(&saved)
                 .unwrap()
@@ -788,14 +790,16 @@ mod tests {
         visual.refresh().unwrap();
         let resume = visual.debug_bounds("resume-usage-limit").unwrap();
         visual.simulate_click(resume.center(), Default::default());
-        assert!(!window
-            .update(visual, |v, _, _| v
-                .settings
-                .usage_limit
-                .as_ref()
+        assert!(
+            !window
+                .update(visual, |v, _, _| v
+                    .settings
+                    .usage_limit
+                    .as_ref()
+                    .unwrap()
+                    .resume_at_reset)
                 .unwrap()
-                .resume_at_reset)
-            .unwrap());
+        );
 
         // Unknown or elapsed reset times keep a manual Resume control and the
         // same right-aligned actions, as in React's composer variant.
@@ -815,9 +819,11 @@ mod tests {
         visual.simulate_click(dismiss.center(), Default::default());
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("usage-limit-notice").is_none());
-        assert!(window
-            .update(visual, |v, _, _| v.settings.usage_limit.is_none())
-            .unwrap());
+        assert!(
+            window
+                .update(visual, |v, _, _| v.settings.usage_limit.is_none())
+                .unwrap()
+        );
     }
 
     #[gpui::test]
@@ -843,13 +849,15 @@ mod tests {
             assert!(v.follow_ups.state.paused);
         });
         cx.run_until_parked();
-        assert!(locked(&store)
-            .unwrap()
-            .agent_settings(id)
-            .unwrap()
-            .unwrap()
-            .usage_limit
-            .is_some());
+        assert!(
+            locked(&store)
+                .unwrap()
+                .agent_settings(id)
+                .unwrap()
+                .unwrap()
+                .usage_limit
+                .is_some()
+        );
         let resumed = std::rc::Rc::new(std::cell::Cell::new(0));
         cx.update(|cx| {
             let count = resumed.clone();

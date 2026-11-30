@@ -68,8 +68,8 @@ impl BackgroundCropper {
     }
 
     pub(crate) fn configure(&mut self, background: Option<Background>, cx: &mut Context<Self>) {
-        let path_changed = self.background.as_ref().map(|b| &b.path)
-            != background.as_ref().map(|b| &b.path);
+        let path_changed =
+            self.background.as_ref().map(|b| &b.path) != background.as_ref().map(|b| &b.path);
         if path_changed {
             self.pan_drag = None;
             self.zoom_drag = false;
@@ -132,14 +132,20 @@ impl BackgroundCropper {
         }
     }
 
-    fn apply_zoom(&mut self, next_zoom: f32, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    fn apply_zoom(
+        &mut self,
+        next_zoom: f32,
+        anchor: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(bg) = self.background.clone() else {
             return;
         };
         let next_zoom = next_zoom.clamp(Background::MIN_ZOOM, Background::MAX_ZOOM);
-        let (x, y, z) = if let (Some(bounds), Some(image_size)) =
-            (self.preview_bounds.get(), self.preview.read(cx).image_size())
-        {
+        let (x, y, z) = if let (Some(bounds), Some(image_size)) = (
+            self.preview_bounds.get(),
+            self.preview.read(cx).image_size(),
+        ) {
             let (u, v) = anchor.map_or((0.5, 0.5), |pos| {
                 (
                     ((pos.x - bounds.left()).as_f32() / bounds.size.width.as_f32().max(1.))
@@ -244,12 +250,18 @@ impl BackgroundCropper {
                         for step in [1. / 3., 2. / 3.] {
                             let x = bounds.left() + bounds.size.width * step;
                             window.paint_quad(gpui::fill(
-                                Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height)),
+                                Bounds::new(
+                                    point(x, bounds.top()),
+                                    size(px(1.), bounds.size.height),
+                                ),
                                 line,
                             ));
                             let y = bounds.top() + bounds.size.height * step;
                             window.paint_quad(gpui::fill(
-                                Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.))),
+                                Bounds::new(
+                                    point(bounds.left(), y),
+                                    size(bounds.size.width, px(1.)),
+                                ),
                                 line,
                             ));
                         }
@@ -293,13 +305,7 @@ impl BackgroundCropper {
                 .justify_end()
                 .pb(px(14.))
                 .gap(px(12.))
-                .child(
-                    div()
-                        .w(px(72.))
-                        .h(px(6.))
-                        .rounded_full()
-                        .bg(content(0.12)),
-                )
+                .child(div().w(px(72.)).h(px(6.)).rounded_full().bg(content(0.12)))
                 .child(
                     div()
                         .w(px(200.))
@@ -332,13 +338,7 @@ impl BackgroundCropper {
                     div()
                         .flex()
                         .justify_end()
-                        .child(
-                            div()
-                                .w(px(86.))
-                                .h(px(16.))
-                                .rounded_md()
-                                .bg(content(0.12)),
-                        ),
+                        .child(div().w(px(86.)).h(px(16.)).rounded_md().bg(content(0.12))),
                 )
                 .child(
                     div()
@@ -585,9 +585,7 @@ impl Render for BackgroundCropper {
         let is_haze = active_bg
             .as_ref()
             .is_some_and(|b| b.effect == Effect::GradientBlur);
-        let pannable = active_bg
-            .as_ref()
-            .is_some_and(|b| self.can_pan_now(b, cx));
+        let pannable = active_bg.as_ref().is_some_and(|b| self.can_pan_now(b, cx));
         let dragging = self.pan_drag.is_some() || self.zoom_drag;
         let height = self.height;
 
@@ -827,11 +825,12 @@ mod tests {
                         );
                         c
                     });
-                    let sub = cx.subscribe(&cropper, |this: &mut Host, _, event: &CropperEvent, _| {
-                        if let CropperEvent::FramingChanged { x, y, zoom } = *event {
-                            this.last = Some((x, y, zoom));
-                        }
-                    });
+                    let sub =
+                        cx.subscribe(&cropper, |this: &mut Host, _, event: &CropperEvent, _| {
+                            if let CropperEvent::FramingChanged { x, y, zoom } = *event {
+                                this.last = Some((x, y, zoom));
+                            }
+                        });
                     Host {
                         cropper,
                         last: None,
@@ -877,8 +876,14 @@ mod tests {
         let after_pan = window
             .update(visual, |host, _, _| host.last.unwrap())
             .unwrap();
-        assert!(after_pan.0 < before_pan.0, "expected x to decrease on right drag");
-        assert!(after_pan.1 < before_pan.1, "expected y to decrease on down drag");
+        assert!(
+            after_pan.0 < before_pan.0,
+            "expected x to decrease on right drag"
+        );
+        assert!(
+            after_pan.1 < before_pan.1,
+            "expected y to decrease on down drag"
+        );
 
         // Toggle Session preview mode.
         let session_btn = visual.debug_bounds("background-preview-session").unwrap();

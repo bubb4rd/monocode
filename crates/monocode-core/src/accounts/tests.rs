@@ -74,11 +74,9 @@ fn isolated_profiles_override_environment_and_cannot_escape_their_root() {
         }
     }
     for id in ["../outside", "a/b", "", "hello world"] {
-        assert!(
-            Profile::new(id, root.path())
-                .directory(Kind::Codex)
-                .is_err()
-        );
+        assert!(Profile::new(id, root.path())
+            .directory(Kind::Codex)
+            .is_err());
     }
     assert!(profile.directory(Kind::Devin).is_err());
     assert_eq!(Profile::new(DEFAULT, root.path()), Profile::default());
@@ -124,7 +122,7 @@ fn account_cli_login_models_usage_reset_and_text_jobs_share_the_same_private_hom
     };
     use std::{
         os::unix::fs::PermissionsExt,
-        sync::{Arc, atomic::AtomicBool},
+        sync::{atomic::AtomicBool, Arc},
     };
     struct Binary(std::ffi::OsString, Option<std::ffi::OsString>);
     impl Drop for Binary {
@@ -199,12 +197,10 @@ for line in sys.stdin:
             format!("{name}-first")
         );
         assert_eq!(catalog::models_for(Kind::Codex, &profile).unwrap().len(), 2);
-        assert!(
-            catalog::models_for(Kind::Codex, &profile)
-                .unwrap()
-                .iter()
-                .any(|m| m.id == format!("{name}-page2"))
-        );
+        assert!(catalog::models_for(Kind::Codex, &profile)
+            .unwrap()
+            .iter()
+            .any(|m| m.id == format!("{name}-page2")));
         std::fs::write(&model, "second").unwrap();
         assert_eq!(
             catalog::models_for(Kind::Codex, &profile).unwrap()[0].id,

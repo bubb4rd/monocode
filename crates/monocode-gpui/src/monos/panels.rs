@@ -2325,7 +2325,9 @@ impl Monos {
                     let c = c.read(cx);
                     if let Some(id) = c.book.mono_override(kind, &mono.id) {
                         c.profile(id)
-                    } else if let Some(project) = chat.as_ref().map(|v| v.read(cx).summary.cwd.clone()) {
+                    } else if let Some(project) =
+                        chat.as_ref().map(|v| v.read(cx).summary.cwd.clone())
+                    {
                         c.selected(kind, &project)
                     } else {
                         c.selected_for_mono(kind, &mono.id)
