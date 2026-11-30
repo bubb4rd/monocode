@@ -1036,17 +1036,40 @@ impl Menu {
         self.style = style;
         self
     }
-    /// Replace a loading placeholder in place, retaining the flyout and focus.
+    /// Replace menu items in place, retaining focus and the highlighted action when possible.
     pub(crate) fn set_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
-        self.active = items
-            .iter()
-            .position(|item| matches!(item, MenuItem::Action(action) if !action.disabled));
+        let active_id = self
+            .active
+            .and_then(|ix| self.action(ix))
+            .map(|action| action.id.clone());
+        self.active = active_id
+            .as_deref()
+            .and_then(|id| {
+                items.iter().position(|item| {
+                    matches!(item, MenuItem::Action(action) if action.id.as_ref() == id && !action.disabled)
+                })
+            })
+            .or_else(|| {
+                items
+                    .iter()
+                    .position(|item| matches!(item, MenuItem::Action(action) if !action.disabled))
+            });
         self.rows = items.iter().map(|_| AnchorSlot::default()).collect();
         self.items = items;
         self.submenu = None;
         self.sub_active = None;
         self.sub_region.set(None);
         cx.notify();
+    }
+    #[cfg(test)]
+    pub(crate) fn items(&self) -> &[MenuItem] {
+        &self.items
+    }
+    #[cfg(test)]
+    pub(crate) fn active_id(&self) -> Option<&str> {
+        self.active
+            .and_then(|ix| self.action(ix))
+            .map(|action| action.id.as_ref())
     }
     /// Rows of the open submenu or flyout's anchor, for anchoring follow-ups.
     pub(crate) fn row_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
