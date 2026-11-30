@@ -8965,62 +8965,7 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, event: &crate::inbox::OpenWorkItem, window, cx| {
-                    let cwd = this.git.read(cx).project().to_owned();
-                    if event.external {
-                        if let Some(url) = event.url.as_deref().filter(|u| !u.is_empty()) {
-                            cx.open_url(url);
-                            return;
-                        }
-                        let segment = if event.kind.as_deref() == Some("issue") {
-                            "issues"
-                        } else {
-                            "pull"
-                        };
-                        if let Some(repo) = event.repo.as_deref().filter(|r| !r.is_empty()) {
-                            cx.open_url(&format!(
-                                "https://github.com/{repo}/{segment}/{}",
-                                event.number
-                            ));
-                            return;
-                        }
-                        let number = event.number;
-                        let task = cx.background_executor().spawn(async move {
-                            monocode_core::inbox::github_repo_for_path(std::path::Path::new(&cwd))
-                        });
-                        cx.spawn(async move |_, cx| {
-                            if let Some(repo) = task.await {
-                                cx.update(|cx| {
-                                    cx.open_url(&format!(
-                                        "https://github.com/{repo}/{segment}/{number}"
-                                    ));
-                                });
-                            }
-                        })
-                        .detach();
-                        return;
-                    }
-                    if this.active_app_view.is_some() {
-                        this.close_app_view(window, cx);
-                    }
-                    let repo = event.repo.clone().unwrap_or_default();
-                    this.open_review(
-                        crate::review::ReviewTab::PullRequest {
-                            cwd,
-                            provider: "github".into(),
-                            repo,
-                            kind: event.kind.clone(),
-                            number: event.number,
-                            title: None,
-                        },
-                        window,
-                        cx,
-                    );
-                    if this.mono_active(cx)
-                        && let Some(owner) = this.workspace.active
-                        && let Some(pane) = this.independent_file_pane(owner, cx)
-                    {
-                        this.open_file_pane(pane, window, cx);
-                    }
+                    this.open_work_item(event, window, cx)
                 }),
             )
             .on_action(

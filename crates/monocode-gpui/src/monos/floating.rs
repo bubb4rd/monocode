@@ -279,21 +279,8 @@ impl Floating {
             .child(
                 header_button("floating-reveal", "Open in MonoCode", "external-link").on_click(
                     cx.listener(|this, _, window, cx| {
-                        let id = this.selected.clone();
-                        let owner = this.owner.clone();
-                        let parent = owner.read(cx).parent_window;
-                        // As Tauri's reveal: the workspace takes the chat over,
-                        // so this panel steps aside.
-                        this.close(window, cx);
-                        let app: &mut App = cx;
-                        app.defer(move |cx| {
-                            if let Some(parent) = parent {
-                                let _ = parent.update(cx, |_, w, cx| {
-                                    owner.update(cx, |m, cx| m.open(&id, w, cx));
-                                    w.activate_window();
-                                    cx.activate(true);
-                                });
-                            }
+                        this.reveal(window, cx, |owner, id, w, cx| {
+                            owner.update(cx, |m, cx| m.open(id, w, cx));
                         });
                     }),
                 ),
@@ -302,6 +289,58 @@ impl Floating {
                 header_button("floating-close", "Hide chat", "close")
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
+    }
+    /// Hands this chat to the workspace window, where `show` opens it. As
+    /// Tauri's reveal: the workspace takes the chat over, so this panel steps
+    /// aside.
+    fn reveal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        show: impl FnOnce(&Entity<Monos>, &str, &mut Window, &mut App) + 'static,
+    ) {
+        let id = self.selected.clone();
+        let owner = self.owner.clone();
+        let parent = owner.read(cx).parent_window;
+        self.close(window, cx);
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            if let Some(parent) = parent {
+                let _ = parent.update(cx, |_, w, cx| {
+                    show(&owner, &id, w, cx);
+                    w.activate_window();
+                    cx.activate(true);
+                });
+            }
+        });
+    }
+    /// The panel has no room for a viewer, so a linked item opens beside this
+    /// Mono in the workspace window.
+    fn open_work_item(
+        &mut self,
+        event: &crate::inbox::OpenWorkItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = self.owner.read(cx).owner.clone();
+        if event.external {
+            let workspace = shell
+                .upgrade()
+                .map(|shell| shell.read(cx).mono_workspace_project(cx))
+                .unwrap_or_default();
+            let projects = self
+                .owner
+                .read(cx)
+                .work_item_projects(&self.selected, workspace);
+            event.open_external(projects, cx);
+            return;
+        }
+        let event = event.clone();
+        self.reveal(window, cx, move |_, id, w, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.mono_reveal_work_item(id, &event, w, cx)
+            });
+        });
     }
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.owner.read(cx).chats.get(&self.selected).cloned() {
@@ -339,6 +378,11 @@ impl gpui::Render for Floating {
             .bg(shell_fill())
             .text_color(content(1.))
             .font_family(crate::fonts::UI)
+            .on_action(
+                cx.listener(|this, event: &crate::inbox::OpenWorkItem, window, cx| {
+                    this.open_work_item(event, window, cx)
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.stop(cx);

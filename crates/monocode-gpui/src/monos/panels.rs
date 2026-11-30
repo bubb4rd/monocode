@@ -25,6 +25,8 @@ pub(super) enum SettingsSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Route {
     Review,
+    /// The Mono's linked pull requests and issues.
+    WorkItems,
     Session(i64),
     Document(String),
     Habit(String),
@@ -34,6 +36,7 @@ impl Route {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Review => "review".into(),
+            Self::WorkItems => "work-items".into(),
             Self::Session(id) => format!("session:{id}"),
             Self::Document(id) => format!("document:{id}"),
             Self::Habit(id) => format!("habit:{id}"),
@@ -63,7 +66,10 @@ impl PanelView {
     /// return to their tab's list.
     pub(super) fn restored(mut self, exists: impl Fn(&Route) -> bool) -> Self {
         self.route = self.route.filter(|route| {
-            matches!(route, Route::Session(_) | Route::Document(_)) && exists(route)
+            matches!(
+                route,
+                Route::Session(_) | Route::Document(_) | Route::WorkItems
+            ) && exists(route)
         });
         self
     }
@@ -88,6 +94,7 @@ impl Monos {
         let mono = self.roster.get(id);
         let view = saved.restored(|route: &Route| match route {
             Route::Session(_) => true,
+            Route::WorkItems => self.work_items.pane(id).is_some(),
             Route::Document(document) => {
                 mono.is_some_and(|m| m.documents.iter().any(|d| &d.id == document))
             }
@@ -459,7 +466,7 @@ pub(super) fn empty_state(glyph: &'static str, message: &str) -> AnyElement {
         )
         .into_any_element()
 }
-fn empty(message: &str) -> AnyElement {
+pub(super) fn empty(message: &str) -> AnyElement {
     div()
         .px_5()
         .py_8()
@@ -1475,6 +1482,7 @@ impl Monos {
                     d.child(div().flex_1().min_h_0().child(review))
                 })
                 .into_any_element(),
+            Route::WorkItems => self.work_items_page(mono, cx),
             Route::Session(id) => {
                 let view = self.owner.upgrade().and_then(|owner| {
                     owner.update(cx, |owner, cx| owner.mono_ensure_session(id, cx))

@@ -21,6 +21,38 @@ pub(crate) struct OpenWorkItem {
     pub external: bool,
 }
 
+impl OpenWorkItem {
+    /// Opens the item in the browser. A bare `#N` is looked up in `projects`.
+    pub(crate) fn open_external(&self, projects: Vec<String>, cx: &mut App) {
+        if let Some(url) = self.url.as_deref().filter(|url| !url.is_empty()) {
+            cx.open_url(url);
+            return;
+        }
+        let segment = if self.kind.as_deref() == Some("issue") {
+            "issues"
+        } else {
+            "pull"
+        };
+        let number = self.number;
+        if let Some(repo) = self.repo.as_deref().filter(|repo| !repo.is_empty()) {
+            cx.open_url(&format!("https://github.com/{repo}/{segment}/{number}"));
+            return;
+        }
+        let project = cx
+            .background_executor()
+            .spawn(async move { model::work_item_project(&projects, None) });
+        cx.spawn(async move |cx| {
+            let (_, repo) = project.await;
+            if !repo.is_empty() {
+                cx.update(|cx| {
+                    cx.open_url(&format!("https://github.com/{repo}/{segment}/{number}"))
+                });
+            }
+        })
+        .detach();
+    }
+}
+
 use crate::{
     diff_view::{DiffEvent, DiffView},
     input::{self, Input},

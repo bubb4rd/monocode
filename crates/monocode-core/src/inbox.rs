@@ -1087,6 +1087,44 @@ fn resolve_github_repo_from_git(root: &Path) -> Option<String> {
     None
 }
 
+/// Whether any of a checkout's remotes is `repo`, so a fork's `upstream`
+/// matches as well as its `origin`.
+fn has_github_remote(root: &Path, repo: &str) -> bool {
+    let root = crate::scm::expand_home(root);
+    root.is_dir()
+        && run_git(&root, &["remote"]).is_ok_and(|remotes| {
+            remotes
+                .lines()
+                .map(str::trim)
+                .filter(|remote| !remote.is_empty())
+                .filter_map(|remote| run_git(&root, &["remote", "get-url", remote]).ok())
+                .filter_map(|url| parse_github_remote_url(&url))
+                .any(|found| found.eq_ignore_ascii_case(repo))
+        })
+}
+
+/// The checkout and repository a work item link means among `projects`, in
+/// order. A named repository is always kept, beside the project it belongs to
+/// or else the first one. A bare `#N` means the first project on GitHub; its
+/// repository is empty when there is none.
+pub fn work_item_project(projects: &[String], repo: Option<&str>) -> (String, String) {
+    let first = || projects.first().cloned().unwrap_or_default();
+    if let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) {
+        let project = projects
+            .iter()
+            .find(|project| has_github_remote(Path::new(project), repo))
+            .cloned()
+            .unwrap_or_else(first);
+        return (project, repo.to_owned());
+    }
+    projects
+        .iter()
+        .find_map(|project| {
+            github_repo_for_path(Path::new(project)).map(|repo| (project.clone(), repo))
+        })
+        .unwrap_or_else(|| (first(), String::new()))
+}
+
 /// Resolve a GitHub pull request or issue by number. If `preferred_kind` is not
 /// specified, tries `"pr"` first and falls back to `"issue"`.
 pub fn resolve_github_work_item(
@@ -1313,5 +1351,54 @@ mod notification_tests {
                 "for remote: {remote}"
             );
         }
+    }
+
+    #[test]
+    fn work_item_links_resolve_among_a_monos_projects() {
+        let root = std::env::temp_dir().join(format!("work-item-{}", crate::mono::new_id()));
+        let checkout = |name: &str, remotes: &[(&str, &str)]| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            run_git(&dir, &["init", "-q"]).unwrap();
+            for (remote, repo) in remotes {
+                let url = format!("https://github.com/{repo}.git");
+                run_git(&dir, &["remote", "add", remote, &url]).unwrap();
+            }
+            dir.to_string_lossy().into_owned()
+        };
+        let local = checkout("local", &[]);
+        let api = checkout("api", &[("origin", "acme-test/api")]);
+        let web = checkout(
+            "web",
+            &[("origin", "fork-test/web"), ("upstream", "acme-test/web")],
+        );
+        let projects = [local.clone(), api.clone(), web.clone()];
+
+        // A bare number means the first project on GitHub, in the Mono's order.
+        assert_eq!(
+            work_item_project(&projects, None),
+            (api.clone(), "acme-test/api".into())
+        );
+        assert_eq!(
+            work_item_project(&[web.clone(), api], None),
+            (web.clone(), "fork-test/web".into())
+        );
+        // A named repository keeps its name and finds its own checkout, by any
+        // remote, so an agent started from it works in the right folder.
+        assert_eq!(
+            work_item_project(&projects, Some("Acme-Test/Web")),
+            (web, "Acme-Test/Web".into())
+        );
+        assert_eq!(
+            work_item_project(&projects, Some("elsewhere-test/app")),
+            (local.clone(), "elsewhere-test/app".into())
+        );
+        // With nothing on GitHub, no unrelated repository is guessed.
+        assert_eq!(
+            work_item_project(std::slice::from_ref(&local), Some(" ")),
+            (local, String::new())
+        );
+        assert_eq!(work_item_project(&[], None), (String::new(), String::new()));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
