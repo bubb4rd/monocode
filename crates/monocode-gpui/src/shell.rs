@@ -22,6 +22,7 @@ mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
 mod notifications;
+mod offscreen_monos;
 mod orchestration;
 mod picker_preferences;
 mod pinned_tabs;

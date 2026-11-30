@@ -5,7 +5,7 @@ use crate::{
     right_panel::{DIFF_ADD, DIFF_DEL, format_integer, tabular},
     workspace,
 };
-use gpui::{ListAlignment, ListState, list};
+use gpui::{ListAlignment, ListOffset, ListState, list};
 use monocode_core::scm::DiffStats;
 
 const ICON_RAIL_WIDTH: f32 = 48.;
@@ -35,14 +35,7 @@ impl ProjectRailList {
         let owner = cx.weak_entity();
         state.set_scroll_handler(move |_, _, cx| {
             let _ = owner.update(cx, |this, cx| {
-                for bounds in this
-                    .project_rail_list
-                    .bounds
-                    .values()
-                    .chain(this.project_rail_list.group_bounds.values())
-                {
-                    bounds.set(None);
-                }
+                this.project_rail_list.forget_bounds();
                 this.projects_frame.update(cx, |_, cx| cx.notify());
             });
         });
@@ -56,6 +49,34 @@ impl ProjectRailList {
             settling: None,
             skip_click: false,
         }
+    }
+    /// Scrolling leaves every row's painted bounds out of date.
+    fn forget_bounds(&self) {
+        for bounds in self.bounds.values().chain(self.group_bounds.values()) {
+            bounds.set(None);
+        }
+    }
+    /// How much of the Monos section is above the rail's top edge. Once a
+    /// later row leads the list, all of it is.
+    pub(super) fn monos_scrolled(&self) -> Option<Pixels> {
+        (self.rows.first() == Some(&ProjectRailRow::Monos)).then(|| {
+            let top = self.state.logical_scroll_top();
+            if top.item_ix == 0 {
+                top.offset_in_item
+            } else {
+                Pixels::MAX
+            }
+        })
+    }
+    /// Scrolls up as far as keeps `bottom`, an offset into the Monos section,
+    /// in view: to the very top unless the section is taller than the rail.
+    pub(super) fn reveal_monos(&self, bottom: Pixels) {
+        let height = self.state.viewport_bounds().size.height;
+        self.forget_bounds();
+        self.state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: (bottom - height).max(px(0.)),
+        });
     }
     fn update(&mut self, rows: Vec<ProjectRailRow>, compact: bool) {
         if compact != self.compact {
@@ -320,10 +341,13 @@ impl Shell {
             .child(
                 div()
                     .id("project-rail-scroll")
+                    .debug_selector(|| "project-rail-scroll".into())
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(rows),
+                    .child(rows)
+                    .child(self.offscreen_monos_edge(cx)),
             )
             .children(self.live_agents_preview(cx))
             .child(self.app_update_footer(cx))
