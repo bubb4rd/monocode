@@ -92,11 +92,13 @@ fn mono_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut
 
 #[gpui::test]
 fn external_outcome_reports_only_the_latest_turn_whoever_sent_its_prompt(cx: &mut TestAppContext) {
+    type Row<'a> = (&'a str, &'a str);
+    type Case<'a> = (&'a [Row<'a>], &'a [Row<'a>], &'a str);
     let earlier = [
         ("user", "Earlier question"),
         ("assistant", "Earlier answer."),
     ];
-    let cases: [(&[(&str, &str)], &[(&str, &str)], &str); 5] = [
+    let cases: [Case<'_>; 5] = [
         // A peer request, or a coordinator's report, after the user's turn.
         (
             &earlier,
