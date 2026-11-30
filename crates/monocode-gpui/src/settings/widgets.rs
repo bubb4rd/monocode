@@ -652,6 +652,7 @@ impl SettingsView {
                             }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.provider_picker_open = None;
                         if this.select_open == Some(id) {
                             this.select_open = None;
                         } else {

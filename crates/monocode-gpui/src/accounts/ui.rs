@@ -224,10 +224,12 @@ impl Accounts {
     pub(crate) fn settings_rows(
         &mut self,
         scope: &accounts::Scope,
+        providers: &[Kind],
+        on_remove_provider: impl Fn(Kind, &mut Window, &mut App) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        for kind in accounts::PROVIDERS {
+        for (index, &kind) in providers.iter().enumerate() {
             let accounts = self.book.list(kind);
             let count = accounts.len();
             let adding = self.editor.as_ref().is_some_and(|e| {
@@ -237,9 +239,12 @@ impl Accounts {
             let has_override = self.book.override_for(kind, scope).is_some();
             let multi = accounts::supports_profiles(kind) && count > 1;
             let reset_scope = scope.clone();
+            let remove_provider = on_remove_provider.clone();
             let header = div()
+                .debug_selector(move || format!("settings-account-provider-{}", kind.id()))
                 .px_4()
                 .py(px(14.))
+                .when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -314,7 +319,29 @@ impl Accounts {
                             },
                         )),
                     )
-                });
+                })
+                .child(
+                    account_button(
+                        SharedString::from(format!("remove-account-provider-{}", kind.id())),
+                        SharedString::from(format!("Remove {} from accounts", kind.label())),
+                        "x",
+                    )
+                    .debug_selector(move || {
+                        format!("settings-remove-account-provider-{}", kind.id())
+                    })
+                    .when(self.working, |d| d.opacity(0.4))
+                    .when(!self.working, |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.editor.as_ref().is_some_and(|e| e.kind == kind) {
+                                    this.editor = None;
+                                    this.error = None;
+                                    cx.notify();
+                                }
+                                remove_provider(kind, window, cx);
+                            }))
+                    }),
+                );
             let mut body = div()
                 .border_t_1()
                 .border_color(content(0.05))
@@ -537,12 +564,18 @@ impl Accounts {
             if adding {
                 body = body.child(self.editor_row(cx));
             }
+            rows.push(div().child(header).child(body).into_any_element());
+        }
+        if rows.is_empty() {
             rows.push(
                 div()
-                    .border_b_1()
-                    .border_color(content(0.05))
-                    .child(header)
-                    .child(body)
+                    .debug_selector(|| "settings-accounts-empty".into())
+                    .px_4()
+                    .py(px(14.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(0.45))
+                    .child("No provider accounts shown. Click Add provider to manage sign-ins.")
                     .into_any_element(),
             );
         }
