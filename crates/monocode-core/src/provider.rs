@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod acp;
+mod antigravity;
 mod commands;
 pub use commands::{
     compact, discover_commands, native_invocation, native_prompt, prepare_prompt, supports_compact,
@@ -1629,6 +1630,9 @@ fn run_operation(
             // A new process supersedes older warm launch configurations and
             // any cancelled process still draining for this provider binding.
             parked::discard_session(&request);
+        }
+        if !probe && !command_probe && request.kind == Kind::Antigravity {
+            antigravity::repair_orphaned_tasks(&request);
         }
         (
             parked::Wire::spawn_owned(&mut command, &request, lease)?,
