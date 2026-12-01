@@ -87,18 +87,57 @@ fn mascot(index: usize, side: f32, color: gpui::Hsla) -> AnyElement {
     .flex_shrink_0()
     .into_any_element()
 }
+/// A saved logo, or `fallback` centred in its place if the file can't be shown.
+pub(crate) fn project_logo(
+    path: &str,
+    side: f32,
+    fallback: impl Fn() -> AnyElement + 'static,
+) -> gpui::Img {
+    crate::image_memory::thumbnail(PathBuf::from(path))
+        .size(px(side))
+        .with_fallback(move || {
+            div()
+                .debug_selector(|| "project-logo-fallback".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(fallback())
+                .into_any_element()
+        })
+}
+fn without_logo(appearance: &ProjectAppearance) -> ProjectAppearance {
+    ProjectAppearance {
+        logo: None,
+        ..appearance.clone()
+    }
+}
 pub(crate) fn project_icon(appearance: &ProjectAppearance, project: &str, side: f32) -> AnyElement {
+    project_icon_sized(appearance, project, side, side)
+}
+/// `project_icon` for places that draw a logo larger than the default icon.
+/// `project` picks the default icon, which also stands in for a broken logo.
+pub(crate) fn project_icon_sized(
+    appearance: &ProjectAppearance,
+    project: &str,
+    logo_side: f32,
+    side: f32,
+) -> AnyElement {
     if project.starts_with("remote://") && appearance.logo.is_none() {
         return icon("internet", side)
             .text_color(content(0.7))
             .into_any_element();
     }
     match &appearance.logo {
-        Some(path) => crate::image_memory::thumbnail(PathBuf::from(path))
-            .size(px(side))
+        Some(path) => {
+            let (default, project) = (without_logo(appearance), project.to_owned());
+            project_logo(path, logo_side, move || {
+                project_icon(&default, &project, side)
+            })
             .object_fit(ObjectFit::Contain)
             .flex_shrink_0()
-            .into_any_element(),
+            .into_any_element()
+        }
         None => mascot(
             appearance.mascot(project),
             side,
@@ -118,14 +157,23 @@ pub(crate) fn header_project_icon(appearance: &ProjectAppearance, project: &str)
             .into_any_element();
     }
     match &appearance.logo {
-        Some(path) => crate::image_memory::thumbnail(PathBuf::from(path))
+        Some(path) => {
+            let (default, project) = (without_logo(appearance), project.to_owned());
+            project_logo(path, 20., move || {
+                // The default icon places itself, so undo the logo's nudge.
+                div()
+                    .relative()
+                    .left(px(1.))
+                    .child(header_project_icon(&default, &project))
+                    .into_any_element()
+            })
             .relative()
             .left(px(-1.))
-            .size(px(20.))
             .rounded(px(5.))
             .object_fit(ObjectFit::Contain)
             .flex_shrink_0()
-            .into_any_element(),
+            .into_any_element()
+        }
         None => div()
             .relative()
             .left(px(-1.))
@@ -1096,5 +1144,106 @@ impl Render for BackgroundDialog {
                     .on_click(cx.listener(|this,_,_,cx|{this.background=Background::default();this.effect_open=false;this.error=None;this.save(cx);}))))
             )
             .children(self.effect_popup(cx))
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    type Icon = Box<dyn Fn() -> AnyElement>;
+    struct Icons(Icon);
+    impl gpui::Render for Icons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().p_4().child((self.0)())
+        }
+    }
+
+    #[gpui::test]
+    fn unreadable_logos_draw_the_default_icon(cx: &mut TestAppContext) {
+        cx.update(crate::image_memory::init);
+        let dir =
+            std::env::temp_dir().join(format!("project-logos-{}", monocode_core::mono::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, corrupt) = (dir.join("good.png"), dir.join("corrupt.png"));
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 120, 200, 255]))
+            .save(&good)
+            .unwrap();
+        std::fs::write(&corrupt, "not an image").unwrap();
+
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| Icons(Box::new(|| div().into_any_element())))
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        // The shapes painted, and whether the fallback is what painted them.
+        let mut paint = |icon: Icon| {
+            window
+                .update(visual, |view, _, cx| {
+                    view.0 = icon;
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            let fallback = visual.debug_bounds("project-logo-fallback").is_some();
+            let shapes: Vec<_> = visual
+                .update(|window, _| window.painted_quads())
+                .into_iter()
+                .map(|quad| format!("{:?} {:?}", quad.bounds, quad.background))
+                .collect();
+            (shapes, fallback)
+        };
+        let with_logo = |path: &std::path::Path| ProjectAppearance {
+            logo: Some(path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let default = ProjectAppearance::default;
+
+        for broken in [dir.join("missing.png"), corrupt] {
+            let logo = with_logo(&broken);
+            let icon = logo.clone();
+            let (shapes, fallback) = paint(Box::new(move || project_icon(&icon, "/work/app", 16.)));
+            assert!(fallback && !shapes.is_empty(), "{broken:?} drew nothing");
+            let expected = paint(Box::new(move || project_icon(&default(), "/work/app", 16.)));
+            assert_eq!((shapes, false), expected);
+
+            // A smaller default icon keeps its size, centred where the logo goes.
+            let icon = logo.clone();
+            let (shapes, fallback) =
+                paint(Box::new(move || project_icon_sized(&icon, "app", 16., 12.)));
+            assert!(fallback && !shapes.is_empty(), "{broken:?} drew nothing");
+            let expected = paint(Box::new(move || {
+                div()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(project_icon(&default(), "app", 12.))
+                    .into_any_element()
+            }));
+            assert_eq!((shapes, false), expected);
+
+            let (shapes, fallback) =
+                paint(Box::new(move || header_project_icon(&logo, "/work/app")));
+            assert!(fallback && !shapes.is_empty(), "{broken:?} drew nothing");
+            let expected = paint(Box::new(move || {
+                header_project_icon(&default(), "/work/app")
+            }));
+            assert_eq!((shapes, false), expected);
+        }
+
+        // A logo that loads is drawn alone.
+        let (icon, header) = (with_logo(&good), with_logo(&good));
+        for (shapes, fallback) in [
+            paint(Box::new(move || project_icon(&icon, "/work/app", 16.))),
+            paint(Box::new(move || header_project_icon(&header, "/work/app"))),
+        ] {
+            assert!(!fallback && shapes.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

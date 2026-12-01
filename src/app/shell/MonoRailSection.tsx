@@ -122,6 +122,37 @@ export function othersToggleLabel(
   return parts.join(", ");
 }
 
+export function monoHeaderSecondaryLabel(
+  pinnedCount: number,
+  othersCount: number,
+  collapsed: boolean,
+): string | undefined {
+  if (othersCount === 0) return undefined;
+  if (collapsed) {
+    return `${othersCount} hidden`;
+  }
+  return pinnedCount > 0 ? `${pinnedCount} pinned` : undefined;
+}
+
+export function monoHeaderToggleLabel(
+  pinnedCount: number,
+  othersCount: number,
+  collapsed: boolean,
+  summary: { working: number; needsYou: number; unread: number },
+): string {
+  const total = pinnedCount + othersCount;
+  const parts = [`Monos, ${total} ${total === 1 ? "mono" : "monos"}`];
+  if (collapsed) {
+    parts.push(`${othersCount} hidden`);
+    if (summary.working) parts.push(`${summary.working} working`);
+    if (summary.needsYou) parts.push(`${summary.needsYou} needs you`);
+    if (summary.unread) parts.push(unreadLabel(summary.unread));
+  } else if (pinnedCount > 0) {
+    parts.push(`${pinnedCount} pinned`);
+  }
+  return parts.join(", ");
+}
+
 /**
  * The user's Monos, above the projects. Each opens like a project does, but
  * into its conversation; none belongs to a project, so they get a section of
@@ -322,6 +353,12 @@ export function MonoRailSection({
     );
   };
 
+  const secondaryLabel = monoHeaderSecondaryLabel(
+    pinned.length,
+    others.length,
+    othersCollapsed,
+  );
+
   return (
     <div
       className={`shrink-0 ${project ? "px-2 pb-3" : "mb-2"}`}
@@ -332,17 +369,116 @@ export function MonoRailSection({
         className={
           // The inset sidebar's section labels.
           project
-            ? "flex h-7 items-center gap-1 px-2 text-[12px] font-medium text-content/50"
-            : "flex items-center gap-1 px-3 pb-1.5 pt-1"
+            ? "flex h-7 items-center gap-0.5 px-2 text-[12px] font-medium text-content/50"
+            : "flex items-center gap-0.5 px-3 pb-1.5 pt-1"
         }
       >
-        <span
-          className={`min-w-0 flex-1 truncate${
-            project ? "" : " px-1 text-xs leading-5 text-content/50"
-          }`}
-        >
-          Monos
-        </span>
+        {others.length > 0 ? (
+          <button
+            type="button"
+            data-mono-others-toggle
+            aria-expanded={!othersCollapsed}
+            aria-label={monoHeaderToggleLabel(
+              pinned.length,
+              others.length,
+              othersCollapsed,
+              othersSummary,
+            )}
+            title={
+              othersCollapsed
+                ? `Show ${others.length} hidden ${others.length === 1 ? "mono" : "monos"}`
+                : `Hide ${others.length} unpinned ${others.length === 1 ? "mono" : "monos"}`
+            }
+            onClick={() => saveMonoOthersCollapsed(!othersCollapsed)}
+            className={`flex min-w-0 flex-1 items-center gap-1 rounded-md text-left hover:bg-content/8 ${
+              project ? "-ml-1 h-[22px] pl-1" : "h-5 pl-1"
+            } ${othersCollapsed && othersSummary.anyActive ? "bg-content/8" : ""}`}
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-[5px]">
+              <span
+                className={`shrink-0 ${
+                  project ? "text-[12px] font-medium" : "text-xs leading-5"
+                } ${othersHasAttention ? "text-content/80" : "text-content/50"}`}
+              >
+                Monos
+              </span>
+              <span
+                data-mono-rail-count
+                className="shrink-0 text-[11px] tabular-nums text-content/35"
+              >
+                {monos.length}
+              </span>
+              {secondaryLabel ? (
+                <span
+                  data-mono-rail-secondary
+                  className="min-w-0 truncate text-[11px] tabular-nums text-content/30"
+                >
+                  · {secondaryLabel}
+                </span>
+              ) : null}
+            </span>
+            {othersCollapsed &&
+            (othersSummary.working > 0 ||
+              othersSummary.needsYou > 0 ||
+              othersSummary.unread > 0) ? (
+              <span className="flex shrink-0 items-center gap-1">
+                {othersSummary.working > 0 ? (
+                  <span
+                    aria-hidden
+                    data-mono-others-working={othersSummary.working}
+                    className="size-1.5 rounded-full motion-safe:animate-pulse"
+                    style={{ backgroundColor: othersSummary.workingColor }}
+                  />
+                ) : null}
+                {othersSummary.needsYou > 0 ? (
+                  <span
+                    aria-hidden
+                    data-mono-others-needs-you={othersSummary.needsYou}
+                    className="size-1.5 rounded-full bg-amber-500"
+                  />
+                ) : null}
+                {othersSummary.unread > 0 ? (
+                  <span
+                    aria-hidden
+                    data-mono-others-unread={othersSummary.unread}
+                    className="grid h-[15px] min-w-[15px] place-items-center rounded-full bg-accent px-1 text-[10px] font-medium tabular-nums leading-none text-white"
+                  >
+                    {unreadBadge(othersSummary.unread)}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+            <span className="grid size-5 shrink-0 place-items-center text-content/50">
+              {othersCollapsed ? (
+                <ChevronRight className="size-3.5" strokeWidth={1.75} />
+              ) : (
+                <ChevronDown className="size-3.5" strokeWidth={1.75} />
+              )}
+            </span>
+          </button>
+        ) : (
+          <span
+            className={`flex min-w-0 flex-1 items-center gap-[5px]${
+              project ? "" : " px-1"
+            }`}
+          >
+            <span
+              className={`shrink-0 truncate${
+                project ? "" : " text-xs leading-5 text-content/50"
+              }`}
+            >
+              Monos
+            </span>
+            {monos.length > 0 ? (
+              <span
+                data-mono-rail-count
+                className="shrink-0 text-[11px] tabular-nums text-content/35"
+              >
+                {monos.length}
+              </span>
+            ) : null}
+          </span>
+        )}
         {monos.length ? (
           <button
             type="button"
@@ -366,73 +502,6 @@ export function MonoRailSection({
           />
         ) : null}
         {pinned.map((mono) => renderMonoRow(mono, pinnedSortable))}
-        {others.length > 0 ? (
-          <button
-            type="button"
-            data-mono-others-toggle
-            aria-expanded={!othersCollapsed}
-            aria-label={othersToggleLabel(
-              others.length,
-              othersCollapsed,
-              othersSummary,
-            )}
-            onClick={() => saveMonoOthersCollapsed(!othersCollapsed)}
-            className={`flex h-7 items-center gap-2 rounded-md px-2 text-left hover:bg-content/8 ${
-              pinned.length > 0 ? "mt-0.5 " : ""
-            }${othersCollapsed && othersSummary.anyActive ? "bg-content/8" : ""}`}
-          >
-            <span className="grid size-4 shrink-0 place-items-center text-content/45">
-              {othersCollapsed ? (
-                <ChevronRight className="size-3.5" strokeWidth={1.75} />
-              ) : (
-                <ChevronDown className="size-3.5" strokeWidth={1.75} />
-              )}
-            </span>
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span
-                className={`text-xs font-medium ${
-                  othersHasAttention ? "text-content/80" : "text-content/50"
-                }`}
-              >
-                Others
-              </span>
-              <span className="text-[11px] tabular-nums text-content/35">
-                {others.length}
-              </span>
-            </span>
-            {othersCollapsed &&
-            (othersSummary.working > 0 ||
-              othersSummary.needsYou > 0 ||
-              othersSummary.unread > 0) ? (
-              <span className="flex shrink-0 items-center gap-1.5">
-                {othersSummary.working > 0 ? (
-                  <span
-                    aria-hidden
-                    data-mono-others-working={othersSummary.working}
-                    className="size-1.5 rounded-full motion-safe:animate-pulse"
-                    style={{ backgroundColor: othersSummary.workingColor }}
-                  />
-                ) : null}
-                {othersSummary.needsYou > 0 ? (
-                  <span
-                    aria-hidden
-                    data-mono-others-needs-you={othersSummary.needsYou}
-                    className="size-1.5 rounded-full bg-amber-500"
-                  />
-                ) : null}
-                {othersSummary.unread > 0 ? (
-                  <span
-                    aria-hidden
-                    data-mono-others-unread={othersSummary.unread}
-                    className="grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-medium tabular-nums leading-none text-white"
-                  >
-                    {unreadBadge(othersSummary.unread)}
-                  </span>
-                ) : null}
-              </span>
-            ) : null}
-          </button>
-        ) : null}
         {!othersCollapsed
           ? others.map((mono) => renderMonoRow(mono, othersSortable))
           : null}

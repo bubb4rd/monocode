@@ -1902,6 +1902,22 @@ impl TranscriptView {
             }
         }
     }
+    /// Workspace project logos and labels, for inline Mono cards.
+    pub(crate) fn set_project_appearances(
+        &mut self,
+        appearances: HashMap<String, monocode_core::project_appearance::ProjectAppearance>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mono_cards.project_appearances != appearances {
+            self.mono_cards.project_appearances = appearances;
+            for (ix, row) in self.rows.iter().enumerate() {
+                if matches!(row.body, Body::MonoCard(_)) {
+                    self.list.remeasure_items(ix..ix + 1);
+                }
+            }
+            cx.notify();
+        }
+    }
     fn launch_row(&mut self, ix: usize, id: i64, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (top, bottom) = self.mono_card_spacing(ix);
         let view = self.launches.get(&id).cloned();

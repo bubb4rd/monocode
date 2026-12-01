@@ -107,19 +107,26 @@ impl Shell {
 
     fn working_area_icon(&self, path: &str, ix: usize) -> AnyElement {
         let appearance = self.appearance(path);
+        let (seed, side) = if path.starts_with("remote://") {
+            (path.to_owned(), 12.)
+        } else {
+            (crate::workspace::project_name(path), 10.)
+        };
         let mark = if appearance.logo.is_some() {
             div()
                 .size(px(14.))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .rounded(px(3.))
-                .child(self.project_mark(path, 14.))
+                .child(crate::project_settings::project_icon_sized(
+                    &appearance,
+                    &seed,
+                    14.,
+                    side,
+                ))
                 .into_any_element()
-        } else if path.starts_with("remote://") {
-            crate::project_settings::project_icon(&appearance, path, 12.)
         } else {
-            let seed = crate::workspace::project_name(path);
-            crate::project_settings::project_icon(&appearance, &seed, 10.)
+            crate::project_settings::project_icon(&appearance, &seed, side)
         };
         div()
             .debug_selector(move || format!("live-agents-area-{ix}"))

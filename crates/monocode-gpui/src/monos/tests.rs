@@ -4395,6 +4395,136 @@ fn choices_custom_reply_and_mono_proposal_name_taken_hint_render(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn mono_proposal_renders_projects_with_logo_and_synced_appearance(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let other_project = format!("{}-other", s.project);
+    let proposal = monocode_core::mono::MonoProposal {
+        name: "Compass".into(),
+        purpose: "Everyday project lead".into(),
+        projects: vec![s.project.clone(), other_project.clone()],
+        ..Default::default()
+    };
+    let proposal_card = monocode_core::mono::cards::mono_proposal_card(
+        "card-prop-proj",
+        &proposal,
+        "robot",
+        0x459cf7,
+    );
+
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.pause_dispatch = true;
+                m.dismiss_settings(window, cx);
+                m.chats[&s.id].update(cx, |chat, cx| {
+                    chat.mono_post("mono-card", proposal_card.to_string(), cx)
+                        .unwrap();
+                });
+                m.refresh_cards(cx);
+            });
+        })
+        .unwrap();
+
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // What the first project's icon paints, relative to its item.
+    let icon_shapes = |visual: &mut gpui::VisualTestContext| {
+        let item = visual.debug_bounds("mono-proposal-project-0").unwrap();
+        visual.update(|window, _| {
+            let scale = window.scale_factor();
+            let (left, top) = (
+                f32::from(item.left()) * scale,
+                f32::from(item.top()) * scale,
+            );
+            let (right, bottom) = (left + 14. * scale, f32::from(item.bottom()) * scale);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter_map(|quad| {
+                    let (x, y) = (quad.bounds.origin.x.0, quad.bounds.origin.y.0);
+                    let inside = x >= left && x < right && y >= top && y < bottom;
+                    inside.then(|| {
+                        let (x, y) = ((x - left).round(), (y - top).round());
+                        format!("{x} {y} {:?} {:?}", quad.bounds.size, quad.background)
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let default_icon = icon_shapes(visual);
+    assert!(!default_icon.is_empty());
+    let first_before = visual.debug_bounds("mono-proposal-project-0").unwrap();
+    let second_before = visual.debug_bounds("mono-proposal-project-1").unwrap();
+    assert!(first_before.size.width > px(14.));
+    assert!(second_before.size.width > px(14.));
+
+    // Saving a custom project appearance (custom label + logo) on Shell syncs
+    // live to the Mono transcript and updates the rendered project item.
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.save_project_appearance(
+                s.project.clone(),
+                monocode_core::project_appearance::ProjectAppearance {
+                    name: "App".into(),
+                    logo: Some("/tmp/monocode-test-logo.png".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let transcript = s
+        .manager
+        .read_with(visual, |m, cx| m.chats[&s.id].read(cx).transcript.clone());
+    transcript.read_with(visual, |t, _| {
+        let appearance = t
+            .mono_cards
+            .project_appearances
+            .get(&s.project)
+            .expect("saved project appearance should sync to open Mono transcript");
+        assert_eq!(appearance.name, "App");
+        assert_eq!(
+            appearance.logo.as_deref(),
+            Some("/tmp/monocode-test-logo.png")
+        );
+    });
+    // That logo doesn't exist, so the card still paints the same default icon.
+    assert_eq!(icon_shapes(visual), default_icon);
+    let short_bounds = visual.debug_bounds("mono-proposal-project-0").unwrap();
+
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.save_project_appearance(
+                s.project.clone(),
+                monocode_core::project_appearance::ProjectAppearance {
+                    name: "Custom Monocode Workspace Label".into(),
+                    logo: Some("/tmp/monocode-test-logo.png".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let long_bounds = visual.debug_bounds("mono-proposal-project-0").unwrap();
+    assert!(
+        long_bounds.size.width > short_bounds.size.width,
+        "custom project label should update rendered proposal project item ({:?} -> {:?})",
+        short_bounds.size.width,
+        long_bounds.size.width
+    );
+}
+
+#[gpui::test]
 fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
@@ -4470,14 +4600,22 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     let b1 = visual.debug_bounds(r1).expect("unpinned m1 visible");
     assert!(
         b2.top() < b1.top(),
-        "pinned Mono must stay above Others in Focused mode"
+        "pinned Mono must stay above unpinned Monos in Focused mode"
     );
 
-    // Collapse Others via click: unpinned rows hide, pinned stays visible, and
-    // working / needs-you / unread indicators surface on the collapsed toggle.
+    // Toggle sits in the Monos heading above pinned rows, with total count and secondary label.
     let toggle = visual
         .debug_bounds("mono-rail-others-toggle")
-        .expect("Others toggle visible in Focused mode");
+        .expect("Monos header toggle visible in Focused mode");
+    assert!(
+        toggle.bottom() <= b2.top(),
+        "collapsible caret must live in the Monos heading above pinned rows"
+    );
+    assert!(visual.debug_bounds("mono-rail-count").is_some());
+    assert!(visual.debug_bounds("mono-rail-secondary").is_some());
+
+    // Collapse via click: unpinned rows hide, pinned stays visible, and
+    // working / needs-you / unread indicators surface on the header toggle.
     visual.simulate_click(toggle.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
@@ -4485,6 +4623,8 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     assert!(visual.debug_bounds(r2).is_some());
     assert!(visual.debug_bounds(r1).is_none());
     assert!(visual.debug_bounds(r4).is_none());
+    assert!(visual.debug_bounds("mono-rail-count").is_some());
+    assert!(visual.debug_bounds("mono-rail-secondary").is_some());
     assert!(visual.debug_bounds("mono-rail-others-working").is_some());
     assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
     assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
@@ -4501,7 +4641,7 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     }
 
     // Classic mode (expanded project rail): global pinned list (m3 & m2) visible,
-    // Others still collapsed with all three status indicators.
+    // header toggle above pinned rows with all three status indicators.
     s.window
         .update(visual, |shell, _, cx| {
             shell.workspace.classic_layout = true;
@@ -4512,16 +4652,22 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     visual.run_until_parked();
     visual.refresh().unwrap();
 
-    assert!(visual.debug_bounds(r3).is_some());
+    let classic_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    let classic_r3 = visual.debug_bounds(r3).expect("pinned m3 visible");
+    assert!(
+        classic_toggle.bottom() <= classic_r3.top(),
+        "collapsible caret must sit in the Monos heading above pinned rows in Classic mode"
+    );
     assert!(visual.debug_bounds(r2).is_some());
     assert!(visual.debug_bounds(r1).is_none());
     assert!(visual.debug_bounds(r4).is_none());
+    assert!(visual.debug_bounds("mono-rail-count").is_some());
+    assert!(visual.debug_bounds("mono-rail-secondary").is_some());
     assert!(visual.debug_bounds("mono-rail-others-working").is_some());
     assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
     assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
 
-    // Expand Others in Classic mode -> unpinned rows appear below pinned rows.
-    let classic_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
+    // Expand in Classic mode -> unpinned rows appear below pinned rows.
     visual.simulate_click(classic_toggle.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
@@ -4529,7 +4675,7 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     assert!(visual.debug_bounds(r4).is_some());
     assert!(
         visual.debug_bounds(r2).unwrap().top() < visual.debug_bounds(r1).unwrap().top(),
-        "pinned Monos stay above Others in Classic mode"
+        "pinned Monos stay above unpinned Monos in Classic mode"
     );
 
     // Re-collapse and switch to the compact icon rail with Monos pinned to the icon rail.
@@ -4555,7 +4701,7 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
     assert!(visual.debug_bounds("mono-rail-others-needs-you").is_some());
     assert!(visual.debug_bounds("mono-rail-others-unread").is_some());
 
-    // Expand Others from the icon rail -> unpinned Monos appear in the icon rail.
+    // Expand from the icon rail -> unpinned Monos appear in the icon rail.
     let compact_toggle = visual.debug_bounds("mono-rail-others-toggle").unwrap();
     visual.simulate_click(compact_toggle.center(), Default::default());
     visual.run_until_parked();
@@ -4573,6 +4719,43 @@ fn rail_pin_and_collapsible_others_work_in_focused_classic_and_icon_rail(cx: &mu
         );
         assert_eq!(m.roster.get(&m4).unwrap().projects, vec![s.project.clone()]);
     });
+}
+
+#[test]
+fn mono_header_labels_show_total_and_pinned_or_hidden_counts() {
+    assert_eq!(mono_header_secondary_label(3, 0, true), None);
+    assert_eq!(mono_header_secondary_label(0, 8, false), None);
+    assert_eq!(
+        mono_header_secondary_label(0, 8, true).as_deref(),
+        Some("8 hidden")
+    );
+    assert_eq!(
+        mono_header_secondary_label(3, 8, false).as_deref(),
+        Some("3 pinned")
+    );
+    assert_eq!(
+        mono_header_secondary_label(3, 8, true).as_deref(),
+        Some("8 hidden")
+    );
+
+    let summary = CollapsedMonosSummary {
+        working: 1,
+        needs_you: 1,
+        unread: 2,
+        ..Default::default()
+    };
+    assert_eq!(
+        mono_header_toggle_aria_label(3, 2, true, &summary),
+        "Monos, 5 monos, 2 hidden, 1 working, 1 needs you, 2 new replies"
+    );
+    assert_eq!(
+        mono_header_toggle_aria_label(3, 2, false, &summary),
+        "Monos, 5 monos, 3 pinned"
+    );
+    assert_eq!(
+        mono_header_toggle_aria_label(0, 2, false, &summary),
+        "Monos, 2 monos"
+    );
 }
 
 #[gpui::test]
@@ -4904,4 +5087,155 @@ fn rail_edge_pill_never_scrolls_past_the_mono_it_reveals(cx: &mut TestAppContext
     let revealed = visual.debug_bounds(rail_row(first)).unwrap();
     assert!(revealed.top() >= rail.top() && revealed.bottom() <= rail.bottom());
     assert!(visual.debug_bounds(EDGE_PILL).is_none());
+}
+
+#[gpui::test]
+fn rail_edge_pill_slides_and_fades_in_and_out(cx: &mut TestAppContext) {
+    let (s, ids) = setup_rail(cx, 3, 60);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(700.)));
+    visual.run_until_parked();
+    let first = visual.debug_bounds(rail_row(&ids[0])).unwrap();
+    let rail = visual.debug_bounds("project-rail-scroll").unwrap();
+    let hidden_at = f32::from(first.bottom() - rail.top());
+
+    set_busy(&s, &ids[0], true, visual);
+    scroll_rail(hidden_at, visual);
+    let enter_start = visual.debug_bounds(EDGE_PILL).unwrap();
+
+    // Advances smoothly down into its resting position.
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    visual.update(|w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    let settled = visual.debug_bounds(EDGE_PILL).unwrap();
+    assert!(
+        settled.top() > enter_start.top(),
+        "pill should glide down into place on enter: start={:?}, settled={:?}",
+        enter_start.top(),
+        settled.top()
+    );
+
+    // Scrolling the Mono back into view fades/slides the pill out instead of clipping it away.
+    scroll_rail(-hidden_at, visual);
+    assert!(
+        visual.debug_bounds(EDGE_PILL).is_some(),
+        "pill should stay mounted to transition out instead of clipping away"
+    );
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(90));
+    visual.update(|w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    let exiting = visual.debug_bounds(EDGE_PILL).unwrap();
+    assert!(
+        exiting.top() < settled.top(),
+        "pill should slide upward as it exits: exiting={:?}, settled={:?}",
+        exiting.top(),
+        settled.top()
+    );
+
+    // Reversing mid-exit glides back smoothly to settled.
+    scroll_rail(hidden_at, visual);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    visual.update(|w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    assert_eq!(visual.debug_bounds(EDGE_PILL).unwrap().top(), settled.top());
+
+    // Once the exit completes, the pill unmounts cleanly.
+    set_busy(&s, &ids[0], false, visual);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    visual.update(|w, cx| {
+        w.simulate_next_frame(cx);
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(EDGE_PILL).is_none());
+}
+
+#[gpui::test]
+fn rail_edge_pill_is_forgotten_while_the_expanded_rail_is_away(cx: &mut TestAppContext) {
+    use crate::shell::{OpenSettings, ToggleLayout, ToggleSidebar, VisitBack};
+    let (s, ids) = setup_rail(cx, 3, 60);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(700.)));
+    visual.run_until_parked();
+    let first = visual.debug_bounds(rail_row(&ids[0])).unwrap();
+    let rail = visual.debug_bounds("project-rail-scroll").unwrap();
+    scroll_rail(f32::from(first.bottom() - rail.top()), visual);
+
+    fn go(action: impl gpui::Action, visual: &mut gpui::VisualTestContext) {
+        visual.dispatch_action(action);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+    }
+    fn leave(way: &str, visual: &mut gpui::VisualTestContext) {
+        match way {
+            "settings" => go(OpenSettings, visual),
+            "icon rail" => go(ToggleSidebar, visual),
+            _ => go(ToggleLayout, visual),
+        }
+    }
+    fn come_back(way: &str, visual: &mut gpui::VisualTestContext) {
+        match way {
+            "settings" => go(VisitBack, visual),
+            "icon rail" => go(ToggleSidebar, visual),
+            _ => go(ToggleLayout, visual),
+        }
+    }
+    for way in ["settings", "icon rail", "focused"] {
+        // The clock only moves here, so a stale pill could not have faded out.
+        set_busy(&s, &ids[0], true, visual);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(EDGE_PILL).is_some(), "{way}");
+
+        leave(way, visual);
+        assert!(
+            visual.debug_bounds("project-rail-scroll").is_none(),
+            "{way} should replace the expanded rail"
+        );
+        set_busy(&s, &ids[0], false, visual);
+        come_back(way, visual);
+        assert!(
+            visual.debug_bounds("project-rail-scroll").is_some(),
+            "{way} should give the expanded rail back"
+        );
+        assert!(
+            visual.debug_bounds(EDGE_PILL).is_none(),
+            "a finished Mono's pill flashed after {way}"
+        );
+
+        // One that is still working shows its pill again.
+        set_busy(&s, &ids[0], true, visual);
+        leave(way, visual);
+        come_back(way, visual);
+        assert!(visual.debug_bounds(EDGE_PILL).is_some(), "{way}");
+        set_busy(&s, &ids[0], false, visual);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(250));
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(EDGE_PILL).is_none(), "{way}");
+    }
 }

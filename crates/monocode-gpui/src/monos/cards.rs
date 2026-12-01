@@ -1,8 +1,8 @@
 use super::*;
 use gpui::{Div, ElementId, FontWeight, Hsla, Stateful};
 use monocode_core::mono::{CardOutcome, MonoProposal, PeerStatus};
+use monocode_core::project_appearance::ProjectAppearance;
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub(crate) struct CardAction(pub Value);
 impl EventEmitter<CardAction> for crate::transcript::TranscriptView {}
@@ -22,6 +22,7 @@ pub(crate) struct CardUiState {
     pub expanded_habit: HashSet<String>,
     pub multi_selected: HashMap<String, HashSet<usize>>,
     pub editing_proposal: HashMap<String, ProposalEditFields>,
+    pub project_appearances: HashMap<String, ProjectAppearance>,
 }
 
 fn primary_button_colors(enabled: bool) -> (Hsla, Hsla) {
@@ -91,6 +92,76 @@ fn chip(label: impl Into<SharedString>, mono_font: bool) -> Div {
         .text_color(content(0.82))
         .when(mono_font, |d| d.font_family("Menlo"))
         .child(label.into())
+}
+
+fn project_appearance_for(
+    appearances: &HashMap<String, ProjectAppearance>,
+    path: &str,
+) -> ProjectAppearance {
+    if let Some(found) = appearances.get(path) {
+        return found.clone();
+    }
+    let key = monocode_core::files::path_key(path);
+    appearances
+        .iter()
+        .find(|(candidate, _)| monocode_core::files::path_key(candidate) == key)
+        .map(|(_, appearance)| appearance.clone())
+        .unwrap_or_default()
+}
+
+fn proposal_project_item(
+    path: &str,
+    ix: usize,
+    appearances: &HashMap<String, ProjectAppearance>,
+) -> Div {
+    let appearance = project_appearance_for(appearances, path);
+    let label = appearance.label(path);
+    let seed = if path.starts_with("remote://") {
+        path.to_owned()
+    } else {
+        crate::workspace::project_name(path)
+    };
+    let mark = if appearance.logo.is_some() {
+        div()
+            .size(px(14.))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(px(3.))
+            .child(crate::project_settings::project_icon_sized(
+                &appearance,
+                &seed,
+                14.,
+                12.,
+            ))
+            .into_any_element()
+    } else {
+        crate::project_settings::project_icon(&appearance, &seed, 12.)
+    };
+    div()
+        .debug_selector(move || format!("mono-proposal-project-{ix}"))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .min_w_0()
+        .child(
+            div()
+                .size(px(14.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.84))
+                .child(label),
+        )
 }
 
 fn quiet_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -779,18 +850,33 @@ fn mono_proposal(
     }
 
     if !projects.is_empty() || model.is_some() {
-        let mut chips_row = div().flex().flex_wrap().items_center().gap_1p5();
-        for proj in &projects {
-            let short = Path::new(proj)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| proj.clone());
-            chips_row = chips_row.child(chip(short, false));
+        let mut meta_row = div()
+            .debug_selector(|| "mono-proposal-projects".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(12.))
+            .gap_y(px(6.));
+        for (ix, proj) in projects.iter().enumerate() {
+            meta_row = meta_row.child(proposal_project_item(proj, ix, &ui.project_appearances));
         }
         if let Some(model_name) = &model {
-            chips_row = chips_row.child(chip(model_name.clone(), true));
+            let harness = value["harness"].as_str().filter(|s| !s.trim().is_empty());
+            meta_row = meta_row.child(
+                div()
+                    .debug_selector(|| "mono-proposal-model".into())
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_family("Menlo")
+                    .text_color(secondary_ink())
+                    .when_some(harness, |d, h| d.child(provider_icon(h, 14.)))
+                    .child(model_name.clone()),
+            );
         }
-        top = top.child(chips_row);
+        top = top.child(meta_row);
     }
 
     card = card.child(top);
@@ -1982,6 +2068,18 @@ pub(crate) fn launch_views(
 }
 
 impl Monos {
+    pub(crate) fn set_project_appearances(
+        &mut self,
+        appearances: HashMap<String, ProjectAppearance>,
+        cx: &mut Context<Self>,
+    ) {
+        for chat in self.chats.values() {
+            let transcript = chat.read(cx).transcript.clone();
+            let appearances = appearances.clone();
+            transcript.update(cx, |t, cx| t.set_project_appearances(appearances, cx));
+        }
+    }
+
     pub(super) fn refresh_cards(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.active.clone() {
             self.refresh_cards_for(&id, cx);
@@ -1996,13 +2094,22 @@ impl Monos {
             return;
         };
         let now = monocode_core::time::now_ms();
-        let launches = self
+        let (launches, appearances) = self
             .owner
             .upgrade()
-            .map(|owner| launch_views(&mono, owner.read(cx), cx))
+            .map(|owner| {
+                let shell = owner.read(cx);
+                (
+                    launch_views(&mono, shell, cx),
+                    shell.workspace.project_appearance.clone(),
+                )
+            })
             .unwrap_or_default();
         let transcript = chat.read(cx).transcript.clone();
-        transcript.update(cx, |t, cx| t.set_launches(launches, cx));
+        transcript.update(cx, |t, cx| {
+            t.set_launches(launches, cx);
+            t.set_project_appearances(appearances, cx);
+        });
 
         let cards = chat
             .read(cx)

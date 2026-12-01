@@ -5,10 +5,11 @@ use gpui::Pixels;
 // The section's rows are painted at these sizes, so a row's place is known
 // even while the virtualized rail is not painting the section.
 pub(super) const HEADING_HEIGHT: f32 = 30.;
+/// Bottom of the collapsible toggle button inside the original rail's heading
+/// (`pt_1()` = 4px + `h(20.)`).
+pub(super) const HEADING_TOGGLE_BOTTOM: f32 = 24.;
 pub(super) const ROW_HEIGHT: f32 = 32.;
 pub(super) const ROW_GAP: f32 = 1.;
-pub(super) const OTHERS_HEIGHT: f32 = 28.;
-pub(super) const OTHERS_MARGIN: f32 = 2.;
 
 /// Working and waiting Monos above the rail's top edge.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,21 +55,19 @@ fn stacked(monos: Vec<&Mono>, top: f32) -> impl Iterator<Item = (&Mono, f32)> {
 }
 
 impl Monos {
-    /// Every Mono with where its row ends, from the top of the section. Those
-    /// in a collapsed Others share its row.
+    /// Every Mono with where its row ends, from the top of the section. Hidden
+    /// unpinned Monos share the collapsible Monos heading toggle.
     pub(super) fn rail_row_bottoms(&self) -> Vec<(&Mono, f32)> {
         let (pinned, others) = self.roster.visible_for(None);
-        let mut rows: Vec<_> = stacked(pinned, HEADING_HEIGHT).collect();
-        let others_top = rows
-            .last()
-            .map_or(HEADING_HEIGHT, |(_, bottom)| bottom + OTHERS_MARGIN);
-        let others_bottom = others_top + OTHERS_HEIGHT;
         if self.roster.others_collapsed {
-            rows.extend(others.into_iter().map(|mono| (mono, others_bottom)));
+            let mut rows: Vec<_> = stacked(pinned, HEADING_HEIGHT).collect();
+            rows.extend(others.into_iter().map(|mono| (mono, HEADING_TOGGLE_BOTTOM)));
+            rows
         } else {
-            rows.extend(stacked(others, others_bottom + ROW_GAP));
+            let mut all = pinned;
+            all.extend(others);
+            stacked(all, HEADING_HEIGHT).collect()
         }
-        rows
     }
     /// The busy Monos whose rows are wholly within the first `scrolled`
     /// pixels of the section, which are above the rail's top edge.

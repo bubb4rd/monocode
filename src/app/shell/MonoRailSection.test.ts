@@ -10,6 +10,8 @@ import {
 } from "../../features/monos/model/mono";
 import { loadMonosEnabled } from "../../features/settings/model/settings";
 import {
+  monoHeaderSecondaryLabel,
+  monoHeaderToggleLabel,
   MonoRailSection,
   othersToggleLabel,
   summarizeCollapsedMonos,
@@ -113,8 +115,15 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
     ]),
   });
 
-  // Others toggle appears even with 0 pinned Monos, expanded by default.
-  expect(container.querySelector("[data-mono-others-toggle]")).not.toBeNull();
+  // Header toggle appears even with 0 pinned Monos, expanded by default, with total count.
+  const toggle = container.querySelector("[data-mono-others-toggle]");
+  expect(toggle).not.toBeNull();
+  expect(toggle?.textContent).toContain("Monos");
+  expect(toggle?.textContent).not.toContain("Others");
+  expect(
+    container.querySelector("[data-mono-rail-count]")?.textContent,
+  ).toBe("3");
+  expect(container.querySelector("[data-mono-rail-secondary]")).toBeNull();
   expect(
     [...container.querySelectorAll("[data-mono-row]")].map((el) =>
       el.getAttribute("data-mono-row"),
@@ -125,7 +134,8 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
   act(() => setMonoPinned(other.id, true));
   expect(container.querySelector(`[data-mono-row="${other.id}"]`)).toBeNull();
 
-  // Pin b via its rail pin button: b moves above a and c without altering projects.
+  // Pin b via its rail pin button: b moves above a and c without altering projects,
+  // and the header shows the pinned count while expanded.
   act(() =>
     container
       .querySelector<HTMLButtonElement>(`[data-mono-pin="${b.id}"]`)!
@@ -136,11 +146,14 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
       el.getAttribute("data-mono-row"),
     ),
   ).toEqual([b.id, a.id, c.id]);
+  expect(
+    container.querySelector("[data-mono-rail-secondary]")?.textContent,
+  ).toContain("1 pinned");
   expect(findMono(b.id)?.pinned).toBe(true);
   expect(findMono(b.id)?.projects).toEqual(["/code/app"]);
 
-  // Collapse Others: unpinned rows hide, pinned b stays visible, and
-  // working / needs-you / unread indicators surface on the collapsed toggle.
+  // Collapse via header toggle: unpinned rows hide, pinned b stays visible,
+  // secondary label switches to hidden count, and live indicators surface on the header.
   act(() =>
     container
       .querySelector<HTMLButtonElement>("[data-mono-others-toggle]")!
@@ -152,6 +165,12 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
       el.getAttribute("data-mono-row"),
     ),
   ).toEqual([b.id]);
+  expect(
+    container.querySelector("[data-mono-rail-count]")?.textContent,
+  ).toBe("3");
+  expect(
+    container.querySelector("[data-mono-rail-secondary]")?.textContent,
+  ).toContain("2 hidden");
   expect(
     container
       .querySelector("[data-mono-others-working]")
@@ -184,6 +203,12 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
       el.getAttribute("data-mono-row"),
     ),
   ).toEqual([other.id, b.id]);
+  expect(
+    container.querySelector("[data-mono-rail-count]")?.textContent,
+  ).toBe("4");
+  expect(
+    container.querySelector("[data-mono-rail-secondary]")?.textContent,
+  ).toContain("2 hidden");
   expect(container.querySelector("[data-mono-others-working]")).not.toBeNull();
   expect(container.querySelector("[data-mono-others-needs-you]")).not.toBeNull();
   expect(container.querySelector("[data-mono-others-unread]")?.textContent).toBe(
@@ -197,7 +222,7 @@ it("pins Monos to the top, collapses Others with live status indicators, and pre
   expect(findMono(other.id)?.projects).toEqual(["/code/other"]);
 });
 
-it("summarizes collapsed Monos accurately for both sidebar and icon rail labels", () => {
+it("summarizes collapsed Monos accurately for both header and icon rail labels", () => {
   const a = createMono();
   const b = createMono();
   const summary = summarizeCollapsedMonos(
@@ -221,4 +246,18 @@ it("summarizes collapsed Monos accurately for both sidebar and icon rail labels"
     "Others, 2 monos, 1 working, 1 needs you, 2 new replies",
   );
   expect(othersToggleLabel(2, false, summary)).toBe("Others, 2 monos");
+
+  expect(monoHeaderSecondaryLabel(3, 0, true)).toBeUndefined();
+  expect(monoHeaderSecondaryLabel(0, 8, false)).toBeUndefined();
+  expect(monoHeaderSecondaryLabel(0, 8, true)).toBe("8 hidden");
+  expect(monoHeaderSecondaryLabel(3, 8, false)).toBe("3 pinned");
+  expect(monoHeaderSecondaryLabel(3, 8, true)).toBe("8 hidden");
+
+  expect(monoHeaderToggleLabel(3, 2, true, summary)).toBe(
+    "Monos, 5 monos, 2 hidden, 1 working, 1 needs you, 2 new replies",
+  );
+  expect(monoHeaderToggleLabel(3, 2, false, summary)).toBe(
+    "Monos, 5 monos, 3 pinned",
+  );
+  expect(monoHeaderToggleLabel(0, 2, false, summary)).toBe("Monos, 2 monos");
 });
