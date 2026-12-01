@@ -111,3 +111,30 @@ fn unsigned_tauri_production_feed_is_never_accepted_as_native() {
     )
     .is_err());
 }
+#[test]
+fn custom_channel_isolates_fork_feeds_from_preview_feeds() {
+    let fork_config = Config::with_channel(
+        "https://github.com/bubb4rd/monocode/releases/latest/download/latest.json",
+        KEY,
+        "0.16.0-fork.2",
+        FORK_CHANNEL,
+    )
+    .unwrap();
+    assert!(verify_feed(FEED, &fork_config, "darwin-aarch64-app")
+        .unwrap_err()
+        .contains("different application or release channel"));
+
+    let envelope: Envelope = serde_json::from_slice(FEED).unwrap();
+    let payload = STANDARD.decode(envelope.payload).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    manifest["channel"] = serde_json::json!(FORK_CHANNEL);
+    manifest["version"] = serde_json::json!("0.16.0-fork.10");
+    let update = select(
+        serde_json::from_value(manifest).unwrap(),
+        &fork_config,
+        "darwin-aarch64-app",
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(update.version.to_string(), "0.16.0-fork.10");
+}

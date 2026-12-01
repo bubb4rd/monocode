@@ -19,6 +19,7 @@ use std::{
 
 pub const APP_ID: &str = "dev.usemono.gpui";
 pub const CHANNEL: &str = "native-preview";
+pub const FORK_CHANNEL: &str = "native-fork";
 const MAX_FEED: u64 = 2 * 1024 * 1024;
 const MAX_PACKAGE: u64 = 1024 * 1024 * 1024;
 
@@ -53,6 +54,7 @@ pub struct Installation {
 impl Installation {
     pub fn detect() -> Result<Self, String> {
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
         #[cfg(target_os = "macos")]
         {
             let app = executable
@@ -110,6 +112,29 @@ impl Installation {
         }
     }
 
+    pub fn is_homebrew_cask(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let in_applications = self
+                .path
+                .parent()
+                .is_some_and(|parent| parent == Path::new("/Applications"));
+            if !in_applications {
+                return false;
+            }
+            [
+                "/opt/homebrew/Caskroom/monocode-native",
+                "/usr/local/Caskroom/monocode-native",
+            ]
+            .iter()
+            .any(|dir| Path::new(dir).is_dir())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub fn target(&self) -> Result<String, String> {
         let os = match std::env::consts::OS {
             "macos" => "darwin",
@@ -130,15 +155,30 @@ pub struct Config {
     pub endpoint: String,
     pub public_key: String,
     pub current: Version,
+    pub channel: String,
 }
 impl Config {
     pub fn new(endpoint: &str, public_key: &str, current: &str) -> Result<Self, String> {
+        Self::with_channel(endpoint, public_key, current, CHANNEL)
+    }
+
+    pub fn with_channel(
+        endpoint: &str,
+        public_key: &str,
+        current: &str,
+        channel: &str,
+    ) -> Result<Self, String> {
         https_url(endpoint)?;
         decode_key(public_key)?;
+        let channel = channel.trim();
+        if channel.is_empty() {
+            return Err("Update channel must not be empty".into());
+        }
         Ok(Self {
             endpoint: endpoint.into(),
             public_key: public_key.into(),
             current: Version::parse(current).map_err(|e| e.to_string())?,
+            channel: channel.into(),
         })
     }
 }
@@ -195,7 +235,10 @@ pub fn schedule_relaunch(executable: &Path) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         let (script, path) = (
             "pid=$1; app=$2; shift 2; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n \"$app\" --args \"$@\"",
-            executable.ancestors().nth(3).ok_or("Cannot locate the updated app bundle")?,
+            executable
+                .ancestors()
+                .nth(3)
+                .ok_or("Cannot locate the updated app bundle")?,
         );
         #[cfg(not(target_os = "macos"))]
         let (script, path) = (
@@ -253,7 +296,7 @@ fn verify(bytes: &[u8], signature: &str, key: &str) -> Result<(), String> {
 }
 
 fn select(manifest: Manifest, config: &Config, target: &str) -> Result<Option<Update>, String> {
-    if manifest.app_id != APP_ID || manifest.channel != CHANNEL {
+    if manifest.app_id != APP_ID || manifest.channel != config.channel {
         return Err("The update feed belongs to a different application or release channel".into());
     }
     if manifest.version <= config.current {

@@ -162,6 +162,7 @@ fn data_dir() -> PathBuf {
 // records its data mode in Info.plist instead of passing a flag.
 fn bundle_uses_monocode_data() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
     plist_data_mode(&plist)
 }
@@ -188,6 +189,47 @@ fn main() {
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
         println!("Monocode Native {}", notifications::updater::version());
+        return;
+    }
+    if cli_args.first().is_some_and(|arg| arg == "version") {
+        notifications::updater::cli_version();
+        return;
+    }
+    if cli_args.first().is_some_and(|arg| arg == "check-update") {
+        if let Err(error) = notifications::updater::cli_check_update() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli_args.first().is_some_and(|arg| arg == "update") {
+        let mut check_only = false;
+        let mut relaunch = false;
+        for flag in cli_args.iter().skip(1) {
+            match flag.as_str() {
+                "--check" => check_only = true,
+                "--relaunch" => relaunch = true,
+                "--help" | "-h" => {
+                    println!(
+                        "Usage: monocode update [--check] [--relaunch]\n\nOptions:\n  --check     Check whether an update is available without installing\n  --relaunch  Restart Monocode Native after installing"
+                    );
+                    return;
+                }
+                other => {
+                    eprintln!("Unknown option for update: {other}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        let result = if check_only {
+            notifications::updater::cli_check_update()
+        } else {
+            notifications::updater::cli_update(relaunch)
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
     }
     if cli_args.first().is_some_and(|a| a == "visual-mcp") {
@@ -262,9 +304,13 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed MonoCode database.\n--dev-data opens an isolated development database using Monocode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "Usage: monocode [PATH] [OPTIONS]\n       monocode <COMMAND>\n\nCommands:\n  version                  Show version, install path, and updater channel\n  check-update             Check if a newer build is available\n  update [--check] [--relaunch]\n                           Download and install an update (or rebuild from checkout)\n  app <args>               Query or control the running app\n  visual <args>            Validate or publish native session visuals\n\nOptions:\n  --cwd PATH               Open Monocode Native in PATH\n  --dev-data               Use an isolated development database\n  --monocode-data          Use the installed MonoCode database\n  --monocode-db PATH       Open a specific desktop database\n  --check-data             Validate and list the selected store read-only, then exit\n  -V, --version            Print version\n  -h, --help               Show this help"
                 );
                 return;
+            }
+            other if !other.starts_with('-') && !explicit_cwd => {
+                explicit_cwd = true;
+                cwd = PathBuf::from(other);
             }
             _ => {
                 eprintln!("Unknown option: {arg}");

@@ -65,6 +65,9 @@ pub(crate) struct SettingsContext {
     pub mobile: Option<monocode_core::mobile::Status>,
     /// The pairing code on show.
     pub mobile_invite: Option<monocode_core::mobile::Invite>,
+    /// Live status of the agent CLI ("harness") update checker for Settings → General.
+    pub harness_checking: bool,
+    pub harness_status: Option<String>,
 }
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
@@ -87,6 +90,8 @@ impl PartialEq for SettingsContext {
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
             && self.mobile_invite == other.mobile_invite
+            && self.harness_checking == other.harness_checking
+            && self.harness_status == other.harness_status
     }
 }
 #[derive(Clone, Debug, PartialEq)]

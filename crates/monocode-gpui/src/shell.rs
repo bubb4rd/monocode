@@ -8993,7 +8993,11 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
             .on_action(cx.listener(|this, _: &OpenNotes, window, cx| this.open_notes(window, cx)))
-            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                if this.notification_state.updater.read(cx).is_disabled() {
+                    this.open_settings(crate::settings::Section::General, window, cx);
+                    return;
+                }
                 this.notification_state
                     .updater
                     .update(cx, |updater, cx| updater.check(true, cx));

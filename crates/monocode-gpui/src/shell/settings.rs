@@ -64,10 +64,14 @@ impl Shell {
                 catalogs.insert(session.summary.provider.clone(), models);
             }
         }
+        let (harness_checking, harness_status) =
+            self.notification_state.harness.read(cx).settings_status();
         SettingsContext {
             remote: Some(self.remote.clone()),
             mobile: self.mobile_status(),
             mobile_invite: self.mobile.invite.clone(),
+            harness_checking,
+            harness_status,
             quick_error: self.quick.error.clone(),
             inbox_connections: self
                 .inbox

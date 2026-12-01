@@ -208,8 +208,30 @@ impl Shell {
         self.observations.push(cx.subscribe(
             &self.notification_state.updater,
             |this, _, event: &UpdaterEvent, cx| {
-                if let UpdaterEvent::Error(error) = event {
-                    this.error = Some(error.clone());
+                match event {
+                    UpdaterEvent::Error(error) => {
+                        this.error = Some(error.clone());
+                    }
+                    UpdaterEvent::UpToDate(message) if this.settings.is_none() => {
+                        let message = message.clone();
+                        cx.spawn(async move |_, cx| {
+                            cx.update(|cx| {
+                                if let Some(handle) = cx.active_window() {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        drop(window.prompt(
+                                            gpui::PromptLevel::Info,
+                                            "You’re up to date",
+                                            Some(&message),
+                                            &["OK"],
+                                            cx,
+                                        ));
+                                    });
+                                }
+                            });
+                        })
+                        .detach();
+                    }
+                    UpdaterEvent::UpToDate(_) | UpdaterEvent::Changed => {}
                 }
                 this.invalidate_chrome(cx);
                 if let Some(settings) = &this.settings {
@@ -229,8 +251,8 @@ impl Shell {
                             });
                         }
                     }
-                    this.sync_settings(cx);
                 }
+                this.sync_settings(cx);
                 cx.notify();
             },
         ));

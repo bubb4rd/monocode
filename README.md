@@ -19,12 +19,27 @@ Install and sign in to at least one supported agent first. See [provider setup](
 
 | Platform | Monocode Native (this fork) | Build from source |
 | --- | --- | --- |
-| macOS, Apple Silicon | [MonocodeNative_0.16.0-fork.4_aarch64.dmg](https://github.com/bubb4rd/monocode/releases/download/fork-v0.16.0-4/MonocodeNative_0.16.0-fork.4_aarch64.dmg) | `npm run native:install` |
+| macOS, Apple Silicon | `brew install --cask bubb4rd/tap/monocode-native` or [Latest DMG](https://github.com/bubb4rd/monocode/releases/latest) | `npm run native:install` |
 | macOS, Intel | [Build from source](#monocode-native-preview) | `npm run native:install` |
 | Linux, x86_64 | [Build from source](#monocode-native-preview) | See [Linux setup](docs/install.md) |
 | Windows, x86_64 | [Build from source](#monocode-native-preview) | See [build setup](docs/building.md) |
 
-On macOS, open the DMG and drag **Monocode Native** to Applications (Developer ID signed and Apple-notarized).
+**macOS (recommended — Homebrew):**
+
+```sh
+brew install --cask bubb4rd/tap/monocode-native
+```
+
+Or download the latest DMG from [GitHub Releases](https://github.com/bubb4rd/monocode/releases/latest) and drag **Monocode Native** to Applications (Developer ID signed and Apple-notarized).
+
+Packaged macOS releases check for signed updates automatically in **Settings → General → About** (or via the `monocode` CLI):
+
+```sh
+monocode .                  # open current directory in Monocode Native
+monocode version            # print version, install path, and update channel
+monocode check-update       # check for a newer release
+monocode update --relaunch  # download, verify, install, and relaunch
+```
 
 > Looking for the upstream project instead of this fork? Upstream releases live at [hardbeat920/monocode](https://github.com/hardbeat920/monocode/releases).
 
