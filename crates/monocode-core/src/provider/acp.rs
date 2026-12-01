@@ -27,6 +27,8 @@ struct BackgroundDispatch {
 #[derive(Default)]
 pub(super) struct State {
     sequence: u64,
+    /// The `session/prompt` request whose response has not arrived yet.
+    prompt: Option<u64>,
     stage: Stage,
     session: String,
     options: VecDeque<(&'static str, Value)>,
@@ -154,6 +156,15 @@ impl Protocol {
         )
     }
 
+    pub(super) fn acp_prompt_pending(&self) -> bool {
+        self.acp.prompt.is_some()
+    }
+
+    /// The conversation the server opened, whatever stage the turn is in.
+    pub(super) fn acp_session_id(&self) -> Option<&str> {
+        (!self.acp.session.is_empty()).then_some(self.acp.session.as_str())
+    }
+
     /// ACP deadlines apply to individual requests, never to a quiet stream.
     pub(super) fn acp_tick(&mut self, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
         if self
@@ -200,6 +211,9 @@ impl Protocol {
         self.acp.stage = stage;
         self.acp.pending_method = method;
         self.acp.pending_params = params.clone();
+        if method == "session/prompt" {
+            self.acp.prompt = Some(self.acp.sequence);
+        }
         let seconds = if self.probe {
             match (self.request.kind, stage) {
                 (Kind::Devin, Stage::ThoughtProbe) => Some(5),
@@ -686,6 +700,9 @@ impl Protocol {
         stdin: &mut impl Write,
     ) -> Result<Vec<Event>, String> {
         let mut events = Vec::new();
+        if self.acp.prompt.is_some_and(|id| is_response(&v, id)) {
+            self.acp.prompt = None;
+        }
         if let Some(method) = v["method"].as_str() {
             if v.get("id").is_some() {
                 if method == "cursor/ask_question"
@@ -1341,6 +1358,14 @@ fn nearest_effort(value: &str, choices: &[String]) -> Option<String> {
         .map(|(_, effort)| (*effort).into())
 }
 
+/// Each side numbers its own JSON-RPC requests, so an equal id alone can be a
+/// request from the server.
+fn is_response(v: &Value, id: u64) -> bool {
+    v["id"].as_u64() == Some(id)
+        && v.get("method").is_none()
+        && (v.get("result").is_some() || v.get("error").is_some_and(|error| !error.is_null()))
+}
+
 fn antigravity_mode(
     available: Option<&Vec<Value>>,
     access: AccessMode,
@@ -1769,6 +1794,55 @@ mod tests {
             ("Read", "src/lib.rs")
         );
         assert_eq!(shown.start_line, Some(18));
+    }
+    #[test]
+    fn only_a_response_to_the_prompt_settles_it() {
+        let mut p = protocol(Kind::Antigravity);
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        assert!(!p.acp_prompt_pending());
+        let id = last(&mut out)["id"].clone();
+        p.frame(json!({"id":id,"result":{"sessionId":"s"}}), &mut out)
+            .unwrap();
+        let mut prompt = last(&mut out);
+        while prompt["method"] != "session/prompt" {
+            p.frame(json!({"id":prompt["id"],"result":{}}), &mut out)
+                .unwrap();
+            prompt = last(&mut out);
+        }
+        assert!(p.acp_prompt_pending());
+        assert_eq!(p.acp_session_id(), Some("s"));
+        let id = prompt["id"].as_u64().unwrap();
+
+        p.acp_cancel(&mut out).unwrap();
+        assert_eq!(last(&mut out)["method"], "session/cancel");
+        // The server numbers its own requests, so it can reuse the prompt's id.
+        p.frame(
+            json!({"id":id,"method":"session/request_permission","params":{"toolCall":{}}}),
+            &mut out,
+        )
+        .unwrap();
+        let reply = last(&mut out);
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+        for other in [
+            json!({"id":id}),
+            json!({"id":id,"error":null}),
+            json!({"id":id,"method":null,"result":{}}),
+            json!({"id":id + 1,"result":{}}),
+            json!({"id":id.to_string(),"result":{}}),
+        ] {
+            p.frame(other.clone(), &mut out).unwrap();
+            assert!(p.acp_prompt_pending(), "{other}");
+        }
+        for response in [
+            json!({"id":id,"result":null}),
+            json!({"id":id,"error":{"message":"cancelled"}}),
+        ] {
+            p.acp.prompt = Some(id);
+            p.frame(response.clone(), &mut out).unwrap();
+            assert!(!p.acp_prompt_pending(), "{response}");
+        }
     }
     #[test]
     fn planning_denies_execution_even_in_full_access() {
