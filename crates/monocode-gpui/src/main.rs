@@ -9,6 +9,7 @@ mod app_log;
 mod app_menu;
 mod arcade;
 mod assets;
+mod attachment_previews;
 mod automations;
 mod background_cropper;
 mod changes;

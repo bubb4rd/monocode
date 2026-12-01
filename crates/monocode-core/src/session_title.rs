@@ -115,7 +115,14 @@ fn is_horizontal_rule(line: &str) -> bool {
 }
 
 fn is_attachment_header(line: &str) -> bool {
-    line.starts_with("Attached file:") || line.starts_with("Attached file (read from disk):")
+    // Either `Attached file: path` or `Attached folder (why only its path): path`.
+    ["file", "image", "folder"].iter().any(|kind| {
+        line.strip_prefix("Attached ")
+            .and_then(|line| line.strip_prefix(kind))
+            .is_some_and(|rest| {
+                rest.starts_with(':') || (rest.starts_with(" (") && rest.contains("):"))
+            })
+    })
 }
 
 fn is_scrawl_header(line: &str) -> bool {
@@ -368,6 +375,10 @@ mod tests {
         assert_eq!(
             seed("Attached file: /tmp/screenshot.png\n\nFix sidebar overflow on narrow windows"),
             "Fix sidebar overflow on narrow windows"
+        );
+        assert_eq!(
+            seed("Attached image (not embedded: larger than 20 MB; inspect it from disk): a.png\n\nAttached folder (list or read its files from disk): src\n\n---\n\nAttached files break titles"),
+            "Attached files break titles"
         );
         assert_eq!(
             seed("# Improve thread titles\nMore details"),
