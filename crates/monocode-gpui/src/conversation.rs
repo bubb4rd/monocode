@@ -1104,7 +1104,7 @@ impl Conversation {
             if !self.summary.has_messages {
                 self.generate_worktree_branch(&worktree_message, cx);
             }
-            self.generate_title(&prompt, cx);
+            self.generate_title(&worktree_message, cx);
         }
         let model_label = self.model_label();
         self.sync_tool_paths(cx);
