@@ -147,7 +147,7 @@ struct ReleaseNotes {
     date: Option<String>,
     markdown: String,
 }
-fn release_notes(version: &str) -> Option<ReleaseNotes> {
+fn changelog_section(version: &str) -> Option<ReleaseNotes> {
     let version = version.trim();
     if version.is_empty() || version == "Unreleased" {
         return None;
@@ -187,6 +187,27 @@ fn release_notes(version: &str) -> Option<ReleaseNotes> {
         date,
         markdown: body.join("\n").trim().to_owned(),
     })
+}
+fn release_notes(version: &str) -> Option<ReleaseNotes> {
+    let version = version.trim();
+    if version == super::updater::version()
+        && let Some(embedded) = option_env!("MONOCODE_NATIVE_RELEASE_NOTES")
+            .map(str::trim)
+            .filter(|body| !body.is_empty())
+    {
+        return Some(ReleaseNotes {
+            date: None,
+            markdown: embedded.to_owned(),
+        });
+    }
+    if let Some(exact) = changelog_section(version) {
+        return Some(exact);
+    }
+    let base = version.split('-').next().unwrap_or(version);
+    if base != version {
+        return changelog_section(base);
+    }
+    None
 }
 fn format_date(iso: &str) -> String {
     let months = [
@@ -328,16 +349,47 @@ impl Render for WhatsNew {
                     )
                     .child(
                         div()
-                            .id("close-whats-new")
-                            .role(Role::Button)
-                            .aria_label("Close")
-                            .cursor_pointer()
-                            .size(px(24.))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WhatsNewEvent::Close)))
-                            .child(icon("x", 14.)),
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id("open-whats-new-releases")
+                                    .role(Role::Button)
+                                    .aria_label("View releases on GitHub")
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .rounded(px(6.))
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .text_size(px(12.))
+                                    .text_color(content(0.65))
+                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url(super::updater::releases_url())
+                                    })
+                                    .child(icon("external-link", 12.))
+                                    .child("Releases"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-whats-new")
+                                    .role(Role::Button)
+                                    .aria_label("Close")
+                                    .cursor_pointer()
+                                    .size(px(24.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.bg(content(0.08)))
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(WhatsNewEvent::Close)),
+                                    )
+                                    .child(icon("x", 14.)),
+                            ),
                     ),
             )
             .child(body.relative())
@@ -366,5 +418,11 @@ mod tests {
             Some(super::super::updater::version())
         );
         assert!(consume_installed_update(&store).unwrap().is_none());
+    }
+
+    #[test]
+    fn fork_prerelease_falls_back_to_base_changelog_notes() {
+        let notes = release_notes("0.16.0-fork.3").expect("should fall back to 0.16.0 notes");
+        assert!(!notes.markdown.is_empty());
     }
 }

@@ -38,6 +38,7 @@ pub(crate) fn defer_quit(cx: &App) -> bool {
 }
 pub(crate) enum Event {
     Changed,
+    UpToDate(String),
     Error(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +124,16 @@ enum Pending {
 pub(crate) fn version() -> &'static str {
     option_env!("MONOCODE_NATIVE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
+pub(crate) fn channel() -> &'static str {
+    option_env!("MONOCODE_NATIVE_UPDATER_CHANNEL")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(app_update::CHANNEL)
+}
+pub(crate) fn releases_url() -> &'static str {
+    option_env!("MONOCODE_NATIVE_RELEASES_URL")
+        .filter(|v| !v.is_empty())
+        .unwrap_or("https://github.com/bubb4rd/monocode/releases")
+}
 pub(crate) fn git_short_sha() -> Option<&'static str> {
     option_env!("MONOCODE_NATIVE_GIT_SHORT_SHA").filter(|v| !v.is_empty())
 }
@@ -130,6 +141,26 @@ pub(crate) fn display_version() -> String {
     match git_short_sha() {
         Some(sha) => format!("{} ({sha})", version()),
         None => version().to_owned(),
+    }
+}
+fn detect_backend() -> (Backend, Option<String>) {
+    if let Some(endpoint) =
+        option_env!("MONOCODE_NATIVE_UPDATER_ENDPOINT").filter(|v| !v.is_empty())
+    {
+        let setup = (|| {
+            let key = option_env!("MONOCODE_NATIVE_UPDATER_PUBKEY")
+                .filter(|v| !v.is_empty())
+                .ok_or("This build has no update verification key")?;
+            Config::with_channel(endpoint, key, version(), channel())
+        })();
+        match setup {
+            Ok(config) => (Backend::Feed(config), None),
+            Err(error) => (Backend::Disabled, Some(error)),
+        }
+    } else if let Some(local) = detect_local_git_config() {
+        (Backend::LocalGit(local), None)
+    } else {
+        (Backend::Disabled, None)
     }
 }
 pub(crate) fn shared(store: Database, cx: &mut App) -> Entity<Updater> {
@@ -431,25 +462,11 @@ pub(crate) struct Updater {
 impl EventEmitter<Event> for Updater {}
 impl Updater {
     fn new(store: Database, cx: &mut Context<Self>) -> Self {
-        let endpoint = option_env!("MONOCODE_NATIVE_UPDATER_ENDPOINT").filter(|v| !v.is_empty());
-        let (backend, message) = if let Some(endpoint) = endpoint {
-            let setup = (|| {
-                let key = option_env!("MONOCODE_NATIVE_UPDATER_PUBKEY")
-                    .filter(|v| !v.is_empty())
-                    .ok_or("This build has no update verification key")?;
-                Config::new(endpoint, key, version())
-            })();
-            match setup {
-                Ok(config) => (Backend::Feed(config), None),
-                Err(error) => (Backend::Disabled, Some(error)),
-            }
-        } else if let Some(local) = detect_local_git_config() {
-            (Backend::LocalGit(local), None)
+        let (backend, message) = detect_backend();
+        let installation = if cfg!(test) {
+            None
         } else {
-            (
-                Backend::Disabled,
-                Some("Automatic updates aren’t configured for this build".into()),
-            )
+            Installation::detect().ok()
         };
         let poll_interval = match &backend {
             Backend::Feed(_) => Some(FEED_POLL_INTERVAL),
@@ -463,7 +480,7 @@ impl Updater {
                 Phase::Disabled
             },
             backend,
-            installation: None,
+            installation,
             store,
             pending: None,
             progress: None,
@@ -490,6 +507,9 @@ impl Updater {
             self.phase,
             Phase::Checking | Phase::Downloading | Phase::Installing
         )
+    }
+    pub(crate) fn is_disabled(&self) -> bool {
+        matches!(self.backend, Backend::Disabled)
     }
     pub(crate) fn actionable(&self) -> bool {
         matches!(
@@ -540,12 +560,16 @@ impl Updater {
                         if installation.is_some() {
                             this.installation = installation;
                         }
-                        this.phase = if update.is_some() {
-                            Phase::Available
-                        } else {
+                        let is_current = update.is_none();
+                        this.phase = if is_current {
                             Phase::Current
+                        } else {
+                            Phase::Available
                         };
                         this.pending = update;
+                        if manual && is_current {
+                            cx.emit(Event::UpToDate(this.current_status_line()));
+                        }
                     }
                     Err(error) => {
                         this.phase = if this.pending.is_some() {
@@ -720,10 +744,17 @@ impl Updater {
     }
 }
 /// What the updater offers right now, for Settings' About button.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Check,
     Install(String),
     Busy(String),
+    OpenReleases,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StatusInfo {
+    pub text: String,
+    pub is_error: bool,
 }
 pub(crate) fn action(entity: &Entity<Updater>, cx: &App) -> Action {
     let state = entity.read(cx);
@@ -731,47 +762,155 @@ pub(crate) fn action(entity: &Entity<Updater>, cx: &App) -> Action {
         Phase::Available => Action::Install(state.install_button_label()),
         Phase::Checking => Action::Busy("Checking…".into()),
         Phase::Downloading | Phase::Installing => Action::Busy(state.progress_label()),
-        Phase::Disabled | Phase::Idle | Phase::Current => Action::Check,
+        Phase::Disabled => Action::OpenReleases,
+        Phase::Idle | Phase::Current => Action::Check,
     }
 }
-/// A line for Settings' About description: the last check's outcome, if any.
-pub(crate) fn status(entity: &Entity<Updater>, cx: &App) -> Option<String> {
+pub(crate) fn source_badge(entity: &Entity<Updater>, cx: &App) -> Option<String> {
     let state = entity.read(cx);
-    match state.phase {
-        Phase::Current => match &state.backend {
-            Backend::LocalGit(cfg) => Some(format!(
-                "Up to date with {}/{} ({}).",
-                cfg.remote, cfg.branch, cfg.built_short_sha
-            )),
-            _ => Some("You’re on the latest version.".into()),
-        },
-        Phase::Available => {
-            if let Some(message) = &state.message {
-                return Some(message.clone());
-            }
-            match (&state.backend, &state.pending) {
-                (Backend::LocalGit(cfg), Some(Pending::LocalGit(update))) => {
-                    Some(update.status_line(cfg))
-                }
-                _ => None,
+    match &state.backend {
+        Backend::LocalGit(_) => Some("Local checkout".into()),
+        Backend::Feed(_) => state
+            .installation
+            .as_ref()
+            .is_some_and(Installation::is_homebrew_cask)
+            .then(|| "Homebrew".into()),
+        Backend::Disabled => {
+            if state
+                .installation
+                .as_ref()
+                .is_some_and(Installation::is_homebrew_cask)
+            {
+                Some("Homebrew".into())
+            } else if cfg!(debug_assertions) {
+                Some("Dev build".into())
+            } else {
+                None
             }
         }
-        Phase::Downloading | Phase::Installing => match &state.backend {
-            Backend::LocalGit(cfg) => Some(format!(
-                "{} from {}…",
-                state.progress_label().trim_end_matches('…'),
-                cfg.repo_root.display()
-            )),
-            _ => state.message.clone(),
-        },
-        Phase::Checking => None,
-        _ => state.message.clone(),
     }
+}
+/// A line for Settings' About description: always accurate for the current phase.
+pub(crate) fn status_info(entity: &Entity<Updater>, cx: &App) -> StatusInfo {
+    let state = entity.read(cx);
+    state.status_info()
 }
 pub(crate) fn install(entity: &Entity<Updater>, cx: &mut App) {
     entity.update(cx, |updater, cx| updater.install(cx));
 }
 impl Updater {
+    fn current_status_line(&self) -> String {
+        match &self.backend {
+            Backend::LocalGit(cfg) => format!(
+                "Up to date with {}/{} ({}).",
+                cfg.remote, cfg.branch, cfg.built_short_sha
+            ),
+            _ => "You’re on the latest version.".into(),
+        }
+    }
+    fn status_info(&self) -> StatusInfo {
+        match self.phase {
+            Phase::Checking => {
+                let text = match &self.backend {
+                    Backend::LocalGit(cfg) => {
+                        format!("Checking {}/{} for updates…", cfg.remote, cfg.branch)
+                    }
+                    _ => "Checking for updates…".into(),
+                };
+                StatusInfo {
+                    text,
+                    is_error: false,
+                }
+            }
+            Phase::Current => StatusInfo {
+                text: self.current_status_line(),
+                is_error: false,
+            },
+            Phase::Available => {
+                if let Some(message) = &self.message {
+                    return StatusInfo {
+                        text: message.clone(),
+                        is_error: true,
+                    };
+                }
+                let text = match (&self.backend, &self.pending) {
+                    (Backend::LocalGit(cfg), Some(Pending::LocalGit(update))) => {
+                        update.status_line(cfg)
+                    }
+                    (_, Some(Pending::Feed(update))) => {
+                        format!("Version {} is available.", update.version)
+                    }
+                    _ => "An update is available.".into(),
+                };
+                StatusInfo {
+                    text,
+                    is_error: false,
+                }
+            }
+            Phase::Downloading | Phase::Installing => {
+                let text = match &self.backend {
+                    Backend::LocalGit(cfg) => format!(
+                        "{} from {}…",
+                        self.progress_label().trim_end_matches('…'),
+                        cfg.repo_root.display()
+                    ),
+                    _ => self.progress_label(),
+                };
+                StatusInfo {
+                    text,
+                    is_error: false,
+                }
+            }
+            Phase::Idle => {
+                if let Some(message) = &self.message {
+                    return StatusInfo {
+                        text: message.clone(),
+                        is_error: true,
+                    };
+                }
+                let text = match &self.backend {
+                    Backend::LocalGit(cfg) => {
+                        format!(
+                            "Rebuilds from local checkout ({}/{}).",
+                            cfg.remote, cfg.branch
+                        )
+                    }
+                    Backend::Feed(_) => "Automatic updates are enabled.".into(),
+                    Backend::Disabled => "Download updates from GitHub Releases.".into(),
+                };
+                StatusInfo {
+                    text,
+                    is_error: false,
+                }
+            }
+            Phase::Disabled => {
+                if let Some(message) = &self.message {
+                    return StatusInfo {
+                        text: message.clone(),
+                        is_error: true,
+                    };
+                }
+                let text = if self
+                    .installation
+                    .as_ref()
+                    .is_some_and(Installation::is_homebrew_cask)
+                {
+                    "Installed via Homebrew. Upgrade with `brew upgrade --cask --greedy monocode-native` or view GitHub Releases."
+                        .into()
+                } else if cfg!(debug_assertions) {
+                    "Development build — install updates from your checkout or GitHub Releases."
+                        .into()
+                } else {
+                    "Manual build — install packaged updates via Homebrew or GitHub Releases."
+                        .into()
+                };
+                StatusInfo {
+                    text,
+                    is_error: false,
+                }
+            }
+        }
+    }
     fn install_button_label(&self) -> String {
         match &self.pending {
             Some(Pending::Feed(u)) => format!("Update to {}", u.version),
@@ -897,6 +1036,231 @@ pub(crate) fn row(entity: Entity<Updater>, cx: &App) -> gpui::AnyElement {
         .min_w_0()
         .child(button)
         .into_any_element()
+}
+
+pub(crate) fn cli_version() {
+    println!("Monocode Native {}", display_version());
+    match Installation::detect() {
+        Ok(installation) => {
+            let source = if installation.is_homebrew_cask() {
+                " (Homebrew Cask)"
+            } else {
+                ""
+            };
+            println!("Install: {}{source}", installation.path.display());
+        }
+        Err(_) => {
+            if let Ok(exe) = std::env::current_exe() {
+                println!("Executable: {}", exe.display());
+            }
+        }
+    }
+    let (backend, config_error) = detect_backend();
+    match backend {
+        Backend::Feed(config) => {
+            println!("Updater: signed release feed ({})", config.channel);
+            println!("Feed: {}", config.endpoint);
+        }
+        Backend::LocalGit(cfg) => {
+            println!(
+                "Updater: local git checkout ({}, {}/{})",
+                cfg.repo_root.display(),
+                cfg.remote,
+                cfg.branch
+            );
+        }
+        Backend::Disabled => {
+            if let Some(error) = config_error {
+                println!("Updater: disabled ({error})");
+            } else {
+                println!("Updater: manual ({})", releases_url());
+            }
+        }
+    }
+}
+
+pub(crate) fn cli_check_update() -> Result<(), String> {
+    let (backend, config_error) = detect_backend();
+    match backend {
+        Backend::Feed(config) => {
+            let installation = Installation::detect()?;
+            match app_update::check(&config, &installation)? {
+                Some(update) => {
+                    println!("Update available: {} -> {}", config.current, update.version);
+                    println!("Run `monocode update` to install.");
+                }
+                None => {
+                    println!("Monocode Native {} is up to date.", config.current);
+                }
+            }
+            Ok(())
+        }
+        Backend::LocalGit(cfg) => match check_local_git(&cfg)? {
+            Some(update) => {
+                println!("Update available: {}", update.status_line(&cfg));
+                println!("Run `monocode update` to rebuild and install.");
+                Ok(())
+            }
+            None => {
+                println!(
+                    "Up to date with {}/{} ({}).",
+                    cfg.remote, cfg.branch, cfg.built_short_sha
+                );
+                Ok(())
+            }
+        },
+        Backend::Disabled => {
+            if let Some(error) = config_error {
+                return Err(error);
+            }
+            if Installation::detect().is_ok_and(|i| i.is_homebrew_cask()) {
+                println!("This build does not have an embedded update feed.");
+                println!("Upgrade with: brew upgrade --cask --greedy monocode-native");
+            } else {
+                println!("This build does not have an embedded update feed. Download releases at:");
+                println!("  {}", releases_url());
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn cli_update(relaunch: bool) -> Result<(), String> {
+    use std::io::Write;
+    let (backend, config_error) = detect_backend();
+    match backend {
+        Backend::Feed(config) => {
+            let installation = Installation::detect()?;
+            println!("Checking for updates ({})…", config.channel);
+            let Some(update) = app_update::check(&config, &installation)? else {
+                println!("Monocode Native {} is already up to date.", config.current);
+                return Ok(());
+            };
+            println!("Downloading Monocode Native {}…", update.version);
+            let mut last_percent = None;
+            let download = update.download(|downloaded, total| {
+                if let Some(total) = total.filter(|n| *n > 0) {
+                    let pct = (downloaded.saturating_mul(100) / total).min(100);
+                    if last_percent != Some(pct) && (pct % 10 == 0 || pct == 100) {
+                        eprint!("\rDownloading… {pct}%");
+                        let _ = std::io::stderr().flush();
+                        last_percent = Some(pct);
+                    }
+                }
+            })?;
+            if last_percent.is_some() {
+                eprintln!();
+            }
+            println!(
+                "Verifying signature and installing to {}…",
+                installation.path.display()
+            );
+            let installed = update.install(download, &installation)?;
+            println!("Updated Monocode Native to {}.", update.version);
+            match installed {
+                Installed::Relaunch(executable) => {
+                    if relaunch {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let _ = Command::new("/usr/bin/osascript")
+                                .args(["-e", r#"tell application id "dev.usemono.gpui" to quit"#])
+                                .status();
+                            std::thread::sleep(Duration::from_millis(600));
+                            if let Some(app) = executable.ancestors().nth(3) {
+                                let _ = Command::new("/usr/bin/open").arg(app).status();
+                            }
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = app_update::schedule_relaunch(&executable);
+                        }
+                    } else {
+                        println!("Restart Monocode Native if it is currently running.");
+                    }
+                }
+                Installed::InstallerStarted => {
+                    println!("Installer started.");
+                }
+            }
+            Ok(())
+        }
+        Backend::LocalGit(cfg) => {
+            println!(
+                "Checking {}/{} in {}…",
+                cfg.remote,
+                cfg.branch,
+                cfg.repo_root.display()
+            );
+            let Some(update) = check_local_git(&cfg)? else {
+                println!(
+                    "Up to date with {}/{} ({}).",
+                    cfg.remote, cfg.branch, cfg.built_short_sha
+                );
+                return Ok(());
+            };
+            println!("Installing {}…", update.status_line(&cfg));
+            #[cfg(target_os = "macos")]
+            {
+                let script = cfg.repo_root.join("scripts/install-native-macos.sh");
+                if !script.is_file() {
+                    return Err(format!(
+                        "Installer script not found at {}",
+                        script.display()
+                    ));
+                }
+                let installation = Installation::detect().ok();
+                let dest = installation
+                    .map(|i| i.path)
+                    .unwrap_or_else(|| PathBuf::from("/Applications/Monocode Native.app"));
+                let status = Command::new("bash")
+                    .arg(&script)
+                    .arg(if update.from_remote {
+                        "--pull"
+                    } else {
+                        "--no-pull"
+                    })
+                    .arg(if relaunch {
+                        "--relaunch"
+                    } else {
+                        "--no-relaunch"
+                    })
+                    .arg("--remote")
+                    .arg(&cfg.remote)
+                    .arg("--branch")
+                    .arg(&cfg.branch)
+                    .arg("--dest")
+                    .arg(&dest)
+                    .current_dir(&cfg.repo_root)
+                    .env("PATH", augmented_path())
+                    .status()
+                    .map_err(|e| format!("Failed to run installer: {e}"))?;
+                if !status.success() {
+                    return Err(format!("Local install failed with status {status}"));
+                }
+                Ok(())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = relaunch;
+                Err("Run `npm run native:build` in your checkout to install local updates.".into())
+            }
+        }
+        Backend::Disabled => {
+            if let Some(error) = config_error {
+                return Err(error);
+            }
+            if Installation::detect().is_ok_and(|i| i.is_homebrew_cask()) {
+                println!("This build has no embedded update feed; upgrade via Homebrew:");
+                println!("  brew upgrade --cask --greedy monocode-native");
+            } else {
+                println!("This build has no embedded update feed. Download the latest release at:");
+                println!("  {}", releases_url());
+                println!("Or install via Homebrew:");
+                println!("  brew install --cask bubb4rd/tap/monocode-native");
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1037,5 +1401,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui::test]
+    fn disabled_action_opens_releases_and_status_info_covers_phases(cx: &mut TestAppContext) {
+        let store = Arc::new(Mutex::new(
+            monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let updater = cx.update(|cx| shared(store, cx));
+        assert_eq!(cx.read(|cx| action(&updater, cx)), Action::OpenReleases);
+        let disabled_status = cx.read(|cx| status_info(&updater, cx));
+        assert!(!disabled_status.is_error);
+        assert!(
+            disabled_status.text.contains("GitHub Releases"),
+            "unexpected disabled status: {}",
+            disabled_status.text
+        );
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Checking;
+        });
+        assert_eq!(
+            cx.read(|cx| action(&updater, cx)),
+            Action::Busy("Checking…".into())
+        );
+        assert_eq!(
+            cx.read(|cx| status_info(&updater, cx)),
+            StatusInfo {
+                text: "Checking for updates…".into(),
+                is_error: false,
+            }
+        );
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Idle;
+            view.message = Some("Network unreachable".into());
+        });
+        assert_eq!(
+            cx.read(|cx| status_info(&updater, cx)),
+            StatusInfo {
+                text: "Network unreachable".into(),
+                is_error: true,
+            }
+        );
     }
 }

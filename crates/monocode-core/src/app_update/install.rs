@@ -216,7 +216,18 @@ fn install_mac(update: &Update, package: &Path, target: &Path) -> Result<Install
         let next = parent.join(format!(".{suffix}.new.app"));
         let previous = parent.join(format!(".{suffix}.previous.app"));
         let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"));
-        let shell = format!("set -e; /usr/bin/ditto {} {}; /bin/mv {} {}; if /bin/mv {} {}; then /bin/rm -rf {}; else /bin/mv {} {}; exit 1; fi", quote(&prepared), quote(&next), quote(target), quote(&previous), quote(&next), quote(target), quote(&previous), quote(&previous), quote(target));
+        let shell = format!(
+            "set -e; /usr/bin/ditto {} {}; /bin/mv {} {}; if /bin/mv {} {}; then /bin/rm -rf {}; else /bin/mv {} {}; exit 1; fi",
+            quote(&prepared),
+            quote(&next),
+            quote(target),
+            quote(&previous),
+            quote(&next),
+            quote(target),
+            quote(&previous),
+            quote(&previous),
+            quote(target)
+        );
         let script = format!(
             "do shell script {} with administrator privileges",
             serde_json::to_string(&shell).map_err(|e| e.to_string())?

@@ -222,7 +222,13 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "update",
         Section::General,
         "Version",
-        "update upgrade release what's new build changelog",
+        "update upgrade release what's new build changelog homebrew",
+    ),
+    (
+        "harness-updates",
+        Section::General,
+        "Agent CLIs",
+        "harness cli claude codex opencode cursor update upgrade",
     ),
     (
         "sounds",
