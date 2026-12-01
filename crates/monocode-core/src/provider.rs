@@ -1610,9 +1610,14 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
-    let cached = eligible
-        .then(|| parked::take(&parked::key(&request)))
-        .flatten();
+    // Every Antigravity process owns its conversation from before it starts
+    // until its exit is confirmed. This may wait, on this worker, for the last.
+    let (cached, lease) = if request.kind == Kind::Antigravity {
+        parked::acquire(&request, eligible, &cancel)?
+    } else {
+        let cached = eligible.then(|| parked::take(&parked::key(&request)));
+        (cached.flatten(), None)
+    };
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
@@ -1626,11 +1631,18 @@ fn run_operation(
             parked::discard_session(&request);
         }
         (
-            parked::Wire::spawn(&mut command, &request)?,
+            parked::Wire::spawn_owned(&mut command, &request, lease)?,
             Protocol::new(request),
             false,
         )
     };
+    if wire.lease.is_some() {
+        if process::shutting_down() {
+            return Err(parked::QUITTING.into());
+        }
+        wire.stdin.cancel = Some(cancel.clone());
+    }
+    let lease = &wire.lease;
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;
@@ -1679,8 +1691,14 @@ fn run_operation(
         let started = Instant::now();
         let mut ready_emitted = false;
         let mut interrupted = false;
+        let resumed = protocol.request.provider_id.is_some();
+        let mut claimed: Option<String> = None;
         loop {
             if cancel.load(Ordering::Relaxed) && !interrupted {
+                if lease.is_some() {
+                    // `retire_cancelled` sends the cancel, within its deadline.
+                    return Err("Stopped".into());
+                }
                 interrupted = true;
                 if !protocol.interrupt(&mut stdin)? {
                     return Err("Stopped".into());
@@ -1785,6 +1803,13 @@ fn run_operation(
                         Err(_) if interrupted => return Err("Stopped".into()),
                         Err(error) => return Err(error),
                     };
+                    // Own a new conversation before its id is published.
+                    if let (Some(lease), Some(id)) = (lease, protocol.acp_session_id()) {
+                        if claimed.as_deref() != Some(id) {
+                            lease.claim(id, resumed)?;
+                            claimed = Some(id.to_owned());
+                        }
+                    }
                     for event in events {
                         if controls.is_none() || interrupted {
                             if let Event::Approval(approval) = &event {
@@ -1875,6 +1900,23 @@ fn run_operation(
             }
         }
     })();
+    if wire.lease.is_some() {
+        if !cancel.load(Ordering::Relaxed) && !pending.is_empty() {
+            let _ = emit(std::mem::take(&mut pending));
+        }
+        // Checked once, so a Stop either retires the process or came too late.
+        // The lease keeps the next turn out until a retired process is gone,
+        // so a stopped turn can finish now.
+        if cancel.load(Ordering::Relaxed) {
+            parked::retire_cancelled(wire, protocol);
+            if !pending.is_empty() {
+                let _ = emit(pending);
+            }
+        } else if eligible && result.is_ok() {
+            parked::put(wire, protocol);
+        }
+        return result;
+    }
     // Cancellation can arrive while publishing an event batch. Its callback
     // then returns Stopped before the next receive-loop iteration can interrupt.
     if cancel.load(Ordering::Relaxed) && protocol.interrupt_id.is_none() {
