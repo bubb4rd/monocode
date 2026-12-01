@@ -1340,7 +1340,7 @@ pub fn run_text(mut request: Request, cancel: Arc<AtomicBool>) -> Result<String,
         account: request.settings.account.clone(),
         text_only: true,
         access: AccessMode::ReadOnly,
-        effort: (request.kind == Kind::Codex).then(|| "low".into()),
+        effort: matches!(request.kind, Kind::Codex | Kind::Antigravity).then(|| "low".into()),
         ..Default::default()
     };
     let mut output = String::new();

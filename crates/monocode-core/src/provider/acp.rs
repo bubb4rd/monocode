@@ -471,15 +471,24 @@ impl Protocol {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let selected_model = self.request.model.as_ref().map(|model| {
-            if kind == Kind::Devin {
-                let (model, spent) = super::devin::model_value(setup, model, settings);
-                self.acp.spent_effort = spent;
-                model
-            } else {
-                model.clone()
-            }
-        });
+        let selected_model = self
+            .request
+            .model
+            .as_ref()
+            .map(|model| {
+                if kind == Kind::Devin {
+                    let (model, spent) = super::devin::model_value(setup, model, settings);
+                    self.acp.spent_effort = spent;
+                    model
+                } else {
+                    model.clone()
+                }
+            })
+            .or_else(|| {
+                (kind == Kind::Antigravity && settings.text_only)
+                    .then(|| antigravity_quick_model(&config))
+                    .flatten()
+            });
         if let Some(model) = selected_model
             .as_ref()
             .filter(|model| {
@@ -493,15 +502,15 @@ impl Protocol {
             if let Some(option) = model_option(&config) {
                 let mut choices = Vec::new();
                 config_choices(&option["options"], &mut choices);
-                if kind != Kind::Devin
-                    || choices.is_empty()
-                    || choices.iter().any(|choice| choice == model)
+                let available = choices.is_empty() || choices.iter().any(|choice| choice == model);
+                if (kind != Kind::Devin && !(kind == Kind::Antigravity && settings.text_only))
+                    || available
                 {
                     self.acp.options.push_back((
                         "session/set_config_option",
                         json!({"sessionId":self.acp.session,"configId":config_id(option),"value":model}),
                     ));
-                } else if self.acp.stale_model.as_ref() != Some(model) {
+                } else if kind == Kind::Devin && self.acp.stale_model.as_ref() != Some(model) {
                     self.acp.stale_model = Some(model.clone());
                     self.acp.notices.push(Event::Status(format!("Devin no longer offers the model \"{model}\"; using its current model. Pick another model to change it.")));
                 }
@@ -582,7 +591,7 @@ impl Protocol {
             if matches!(config_id, "provider" | "model" | "mode") || !resolved.insert(config_id) {
                 continue;
             }
-            if kind == Kind::Devin {
+            if kind == Kind::Devin || (kind == Kind::Antigravity && settings.text_only) {
                 let mut choices = Vec::new();
                 config_choices(&option["options"], &mut choices);
                 if !choices.is_empty() && !choices.contains(&value) {
@@ -1364,6 +1373,21 @@ fn is_response(v: &Value, id: u64) -> bool {
     v["id"].as_u64() == Some(id)
         && v.get("method").is_none()
         && (v.get("result").is_some() || v.get("error").is_some_and(|error| !error.is_null()))
+}
+
+fn antigravity_quick_model(config: &[Value]) -> Option<String> {
+    let option = model_option(config)?;
+    let mut choices = Vec::new();
+    config_choices(&option["options"], &mut choices);
+    choices
+        .iter()
+        .find(|choice| choice.to_ascii_lowercase().contains("flash-lite"))
+        .or_else(|| {
+            choices
+                .iter()
+                .find(|choice| choice.to_ascii_lowercase().contains("flash"))
+        })
+        .cloned()
 }
 
 fn antigravity_mode(
@@ -2446,5 +2470,57 @@ mod tests {
             antigravity_mode(None, AccessMode::FullAccess, true),
             "default"
         );
+    }
+
+    #[test]
+    fn antigravity_text_only_prefers_flash_and_clamps_effort() {
+        let mut p = antigravity(None, Some("low"));
+        p.request.settings.text_only = true;
+        p.request.settings.access = AccessMode::ReadOnly;
+        let mut out = Vec::new();
+        p.acp_start(&mut out).unwrap();
+        let (sent, events) = serve(
+            &mut p,
+            &mut out,
+            &antigravity_setup("gemini-4-neon", "high"),
+        );
+        assert_eq!(
+            sent,
+            vec![
+                ("model".into(), "gemini-3.8-flash".into()),
+                ("thinking_level".into(), "medium".into()),
+            ]
+        );
+        assert_eq!(events, vec![running("gemini-3.8-flash", Some("medium"))]);
+
+        // An explicit background model choice is respected when advertised, and
+        // a stale saved choice falls back cleanly instead of failing.
+        let mut explicit = antigravity(Some("gemini-4-neon"), Some("low"));
+        explicit.request.settings.text_only = true;
+        let mut out = Vec::new();
+        explicit.acp_start(&mut out).unwrap();
+        let (sent, _) = serve(
+            &mut explicit,
+            &mut out,
+            &antigravity_setup("gemini-3.8-flash", "high"),
+        );
+        assert_eq!(
+            sent,
+            vec![
+                ("model".into(), "gemini-4-neon".into()),
+                ("thinking_level".into(), "medium".into()),
+            ]
+        );
+
+        let mut stale = antigravity(Some("removed-model"), Some("low"));
+        stale.request.settings.text_only = true;
+        let mut out = Vec::new();
+        stale.acp_start(&mut out).unwrap();
+        let (sent, _) = serve(
+            &mut stale,
+            &mut out,
+            &antigravity_setup("gemini-3.8-flash", "high"),
+        );
+        assert_eq!(sent, vec![("thinking_level".into(), "medium".into())]);
     }
 }
