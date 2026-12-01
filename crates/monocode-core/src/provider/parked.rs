@@ -506,7 +506,9 @@ impl Retiring {
                 command.spawn()
             });
             // Let taskkill walk the tree before its root disappears.
-            let walking = matches!(killer, Ok(killer) if matches!(killer.try_wait(), Ok(None)));
+            let walking = killer
+                .as_mut()
+                .is_ok_and(|killer| matches!(killer.try_wait(), Ok(None)));
             if !walking || now.saturating_duration_since(self.closed) >= EXIT_GRACE {
                 let _ = self.child.kill();
             }
