@@ -671,6 +671,56 @@ fn drop_shadows_paint_only_outside_their_element() {
     assert!(alpha(24, 37) > 0, "the drop still shows below the box");
 }
 
+/// The off-screen Monos' haze: a shadow whose element is far from it.
+#[test]
+#[ignore = "Requires a Metal device; run explicitly on macOS"]
+fn shadow_cast_from_afar_is_dense_inside_and_fades_without_an_edge() {
+    let mut renderer = MetalRenderer::new_headless(Arc::new(parking_lot::Mutex::new(
+        InstanceBufferPool::default(),
+    )));
+    renderer.update_transparency(true);
+    let full = Bounds::new(
+        point(ScaledPixels(0.), ScaledPixels(0.)),
+        size(ScaledPixels(160.), ScaledPixels(64.)),
+    );
+    // A 24px label grown by 2px, with a sigma of 5px.
+    let patch = Bounds::new(
+        point(ScaledPixels(28.), ScaledPixels(18.)),
+        size(ScaledPixels(104.), ScaledPixels(28.)),
+    );
+    let mut scene = Scene::default();
+    scene.insert_primitive(gpui::Shadow {
+        order: 0,
+        blur_radius: ScaledPixels(5.),
+        bounds: patch,
+        corner_radii: Corners::all(ScaledPixels(12.)),
+        content_mask: ContentMask { bounds: full },
+        color: gpui::white(),
+        element_bounds: patch - point(ScaledPixels(20_000.), ScaledPixels(0.)),
+        element_corner_radii: Corners::all(ScaledPixels(12.)),
+        inset: 0,
+        pad: 0,
+    });
+    scene.finish();
+    let pixels = renderer
+        .render_scene_to_image(&scene, size(DevicePixels(160), DevicePixels(64)))
+        .unwrap();
+    let alpha = |x, y| pixels.get_pixel(x, y)[3];
+    assert!(alpha(80, 32) > 235, "centre alpha={}", alpha(80, 32));
+    // The working dot's centre, after the padding, the chevron and the gap.
+    assert!(alpha(59, 32) > 235, "dot alpha={}", alpha(59, 32));
+    // Down from the middle it only ever fades, with no step like a pill's edge.
+    for y in 32..63 {
+        let (here, next) = (alpha(80, y), alpha(80, y + 1));
+        assert!(next <= here + 1, "brightens at y={y}: {here} -> {next}");
+        assert!(
+            here.saturating_sub(next) < 40,
+            "edge at y={y}: {here} -> {next}"
+        );
+    }
+    assert!(alpha(80, 62) < 8, "outer alpha={}", alpha(80, 62));
+}
+
 #[test]
 fn system_font_resolves_medium_to_its_own_face() {
     use gpui::{FontRun, FontWeight, PlatformTextSystem, font, px};

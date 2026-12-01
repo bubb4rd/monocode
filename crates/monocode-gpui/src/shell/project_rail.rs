@@ -1211,11 +1211,7 @@ impl Shell {
             .cloned();
         let appearance = self.appearance(&path);
         let seed = workspace::project_name(&path);
-        let mark = if appearance.logo.is_some() {
-            self.project_mark(&path, 16.)
-        } else {
-            crate::project_settings::project_icon(&appearance, &seed, 12.)
-        };
+        let mark = crate::project_settings::project_icon_sized(&appearance, &seed, 16., 12.);
         let row = div()
             .id(("rail-project", ix))
             .debug_selector(move || format!("rail-project-{ix}"))

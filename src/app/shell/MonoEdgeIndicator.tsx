@@ -24,8 +24,8 @@ import { summarizeCollapsedMonos } from "./MonoRailSection";
 
 /**
  * The busy Monos whose rows are wholly above the scroller's top edge, and
- * where the lowest of those rows ends in its content. Those in a collapsed
- * Others share its row.
+ * where the lowest of those rows ends in its content. Hidden unpinned Monos
+ * share the collapsible Monos header toggle.
  */
 export function offscreenBusyMonos(
   scroller: HTMLElement,

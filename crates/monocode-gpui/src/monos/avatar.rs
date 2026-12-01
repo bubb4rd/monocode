@@ -47,7 +47,7 @@ fn material(name: &str, x: usize, y: usize, base: Hsla) -> Hsla {
 /// color while it works, grey at rest.
 pub(super) fn status_fill(state: &str, color: u32) -> Hsla {
     match state {
-        "working" => rgb(color).into(),
+        "working" => visible_indicator_color(color, background_base()),
         "needs-you" => accent_color(),
         _ => content(0.3),
     }

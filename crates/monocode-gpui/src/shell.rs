@@ -634,6 +634,7 @@ pub(crate) struct Shell {
     sidebar_frame: Entity<Chrome>,
     projects_frame: Entity<Chrome>,
     project_rail_list: project_rail::ProjectRailList,
+    offscreen_monos_edge: offscreen_monos::OffscreenMonosEdge,
     project_rail_drag: Option<project_rail::ProjectRailDrag>,
     space_reorder: space_reorder::SpaceReorder,
     project_rail_stats: project_rail::ProjectRailStats,
@@ -1035,6 +1036,7 @@ impl Shell {
             sidebar_frame,
             projects_frame,
             project_rail_list: project_rail::ProjectRailList::new(cx),
+            offscreen_monos_edge: Default::default(),
             project_rail_drag: None,
             space_reorder: Default::default(),
             project_rail_stats: Default::default(),
@@ -8775,6 +8777,7 @@ impl Render for Shell {
             self.sidebar_fraction = 1.;
         }
         let sidebar_width = self.workspace.sidebar_width * self.sidebar_fraction;
+        self.reset_hidden_offscreen_monos();
         if !self.window_observed {
             self.window_observed = true;
             self.shortcuts = Some(shortcuts::install(cx.weak_entity(), window, cx));
