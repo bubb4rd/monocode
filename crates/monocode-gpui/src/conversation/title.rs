@@ -11,20 +11,20 @@ fn build_background_text_candidates(
 ) -> Vec<TextModel> {
     let mut candidates = Vec::new();
     let mut seen_kinds = Vec::new();
-    if let Some((chosen_kind, model)) = chosen {
-        if supports(chosen_kind) {
-            let account = if chosen_kind == session_kind {
-                session_account.clone()
-            } else {
-                account_for(chosen_kind)
-            };
-            candidates.push(TextModel {
-                kind: chosen_kind,
-                model,
-                account,
-            });
-            seen_kinds.push(chosen_kind);
-        }
+    if let Some((chosen_kind, model)) = chosen
+        && supports(chosen_kind)
+    {
+        let account = if chosen_kind == session_kind {
+            session_account.clone()
+        } else {
+            account_for(chosen_kind)
+        };
+        candidates.push(TextModel {
+            kind: chosen_kind,
+            model,
+            account,
+        });
+        seen_kinds.push(chosen_kind);
     }
     if supports(session_kind) && !seen_kinds.contains(&session_kind) {
         seen_kinds.push(session_kind);
