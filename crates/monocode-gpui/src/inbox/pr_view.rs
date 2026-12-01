@@ -1592,7 +1592,7 @@ impl WorkItemView {
                                     .flex_1()
                                     .text_size(px(12.))
                                     .text_color(content(0.7))
-                                    .child(format!("{} failing checks", failed.len())),
+                                    .child(ui::failing_checks_label(failed.len())),
                             )
                             .child(
                                 ui::action("pr-view-fix-checks", "Fix with agent")
@@ -1633,15 +1633,7 @@ impl WorkItemView {
                     )
                 })
                 .children(checks.checks.iter().enumerate().map(|(ix, check)| {
-                    let state = check.state.to_lowercase();
-                    let color: Hsla = if matches!(state.as_str(), "success" | "neutral" | "skipped")
-                    {
-                        rgb(0x4ade80).into()
-                    } else if ui::failed_check(&state) {
-                        rgb(0xf87171).into()
-                    } else {
-                        rgb(0xfbbf24).into()
-                    };
+                    let style = ui::check_style(&check.state);
                     let url = check.url.clone();
                     div()
                         .id(("pr-view-check", ix))
@@ -1651,17 +1643,7 @@ impl WorkItemView {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(
-                            icon(
-                                if state == "success" {
-                                    "check-circle"
-                                } else {
-                                    "circle-dot"
-                                },
-                                15.,
-                            )
-                            .text_color(color),
-                        )
+                        .child(icon(style.icon, 15.).text_color(style.color))
                         .child(
                             div()
                                 .flex_1()
@@ -1682,8 +1664,8 @@ impl WorkItemView {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(color)
-                                .child(check.state.replace('_', " ").to_lowercase()),
+                                .text_color(style.color)
+                                .child(style.label),
                         )
                         .when(url.is_some(), |d| {
                             d.child(ui::action(format!("pr-view-check-link-{ix}"), "Details ↗").on_click(
