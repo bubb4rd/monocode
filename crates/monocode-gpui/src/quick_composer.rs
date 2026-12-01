@@ -173,6 +173,7 @@ enum Picker {
     Commands,
     Workspace,
     Branch,
+    Account,
 }
 
 /// quickWorkspace.ts: the working copy a launch starts in.
@@ -209,6 +210,7 @@ pub(crate) struct QuickComposer {
     models: Option<Entity<ModelList>>,
     git_picker: Option<Entity<GitPicker>>,
     permissions_focus: FocusHandle,
+    account_focus: FocusHandle,
     error: Option<String>,
     busy: bool,
     shown: bool,
@@ -243,7 +245,7 @@ impl QuickComposer {
         });
         let query =
             cx.new(|cx| input::Input::field("Find a project", "Find a project", content(0.35), cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&input, |this, _, _: &input::Submitted, cx| {
                 this.launch(false, cx)
             }),
@@ -253,6 +255,19 @@ impl QuickComposer {
                 cx.notify();
             }),
         ];
+        if let Some(center) = crate::accounts::get(cx) {
+            subscriptions.push(cx.observe(&center, |this, _, cx| {
+                if this.picker == Some(Picker::Account) {
+                    let count = this.account_options(cx).len();
+                    if count <= 1 {
+                        this.close_picker_state(cx);
+                    } else if this.highlight >= count {
+                        this.highlight = count - 1;
+                    }
+                }
+                cx.notify();
+            }));
+        }
         let mut this = Self {
             input,
             query,
@@ -278,6 +293,7 @@ impl QuickComposer {
             models: None,
             git_picker: None,
             permissions_focus: cx.focus_handle(),
+            account_focus: cx.focus_handle(),
             error: None,
             busy: false,
             shown: true,
@@ -376,6 +392,9 @@ impl QuickComposer {
         }
         self.kind = kind;
         self.model = model;
+        if self.picker == Some(Picker::Account) && !self.has_account_picker(cx) {
+            self.close_picker_state(cx);
+        }
         if !self.attachments_supported() {
             self.error = None;
         }
@@ -602,6 +621,23 @@ impl QuickComposer {
                 window.focus(&picker_view.read(cx).focus(cx), cx);
                 self.git_picker = Some(picker_view);
             }
+            Picker::Account => {
+                if let Some(center) = crate::accounts::get(cx) {
+                    let kind = self.kind;
+                    center.update(cx, |center, cx| center.load_provider(kind, false, cx));
+                    let selected = self.selected_account_id(cx);
+                    self.highlight = center
+                        .read(cx)
+                        .book
+                        .list(kind)
+                        .iter()
+                        .position(|a| Some(a.id.as_str()) == selected.as_deref())
+                        .unwrap_or(0);
+                } else {
+                    self.highlight = 0;
+                }
+                window.focus(&self.account_focus, cx);
+            }
             Picker::Attachments | Picker::Commands => {}
         }
         cx.notify();
@@ -663,11 +699,29 @@ impl QuickComposer {
             .get(path)
             .map_or_else(|| crate::workspace::project_name(path), |a| a.label(path))
     }
+    fn account_options(&self, cx: &App) -> Vec<monocode_core::accounts::Account> {
+        if !monocode_core::accounts::supports_profiles(self.kind) {
+            return Vec::new();
+        }
+        crate::accounts::get(cx)
+            .map(|center| center.read(cx).book.list(self.kind))
+            .unwrap_or_default()
+    }
+    fn selected_account_id(&self, cx: &App) -> Option<String> {
+        if !monocode_core::accounts::supports_profiles(self.kind) {
+            return None;
+        }
+        crate::accounts::get(cx).map(|center| center.read(cx).book.selected(self.kind, &self.cwd))
+    }
+    fn has_account_picker(&self, cx: &App) -> bool {
+        self.account_options(cx).len() > 1
+    }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
         let count = match self.picker {
             Some(Picker::Commands) => self.command_options(cx).len(),
             Some(Picker::Project) => self.project_options(cx).len(),
             Some(Picker::Permissions) => PERMISSIONS.len(),
+            Some(Picker::Account) => self.account_options(cx).len(),
             _ => return,
         };
         if count > 0 {
@@ -685,6 +739,27 @@ impl QuickComposer {
     fn choose_permission(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((mode, ..)) = PERMISSIONS.get(ix) {
             self.access = *mode;
+        }
+        self.close_picker(window, cx);
+    }
+    fn choose_account(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cwd.is_empty() {
+            self.close_picker(window, cx);
+            return;
+        }
+        if let Some(account) = self.account_options(cx).into_iter().nth(ix)
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            let kind = self.kind;
+            let cwd = self.cwd.clone();
+            center.update(cx, |center, cx| {
+                center.set_for_scope(
+                    kind,
+                    monocode_core::accounts::Scope::Project(cwd),
+                    account.id,
+                    cx,
+                );
+            });
         }
         self.close_picker(window, cx);
     }
@@ -975,6 +1050,32 @@ impl QuickComposer {
         } else {
             self.project_label(&self.cwd)
         };
+        let account = monocode_core::accounts::supports_profiles(self.kind)
+            .then(|| {
+                let center = crate::accounts::get(cx)?;
+                let center = center.read(cx);
+                let accounts = center.book.list(self.kind);
+                if accounts.len() <= 1 {
+                    return None;
+                }
+                let selected = center.book.selected(self.kind, &self.cwd);
+                let label = accounts
+                    .into_iter()
+                    .find(|a| a.id == selected)
+                    .map(|a| a.label)
+                    .unwrap_or_else(|| "Default account".into());
+                let dot = match center
+                    .compact_status(self.kind, &selected)
+                    .map(|(tone, _)| tone)
+                {
+                    Some(crate::accounts::Tone::Low) => Some(gpui::rgb(0xfbbf24)),
+                    Some(crate::accounts::Tone::Exhausted) => Some(gpui::rgb(0xf87171)),
+                    _ => None,
+                };
+                Some((label, dot))
+            })
+            .flatten();
+        let account_enabled = !self.busy && !self.cwd.is_empty();
         div()
             .flex_shrink_0()
             .flex()
@@ -1068,6 +1169,32 @@ impl QuickComposer {
                     }
                 })),
             )
+            .when_some(account, |d, (label, dot)| {
+                d.child(
+                    pill(
+                        "quick-account",
+                        format!("Account {label}"),
+                        self.picker == Some(Picker::Account),
+                        0.55,
+                    )
+                    .debug_selector(|| "quick-account".into())
+                    .h(px(24.))
+                    .ml(px(-6.))
+                    .px(px(6.))
+                    .max_w(px(160.))
+                    .when(!account_enabled, |d| d.opacity(0.4))
+                    .child(icon("account-user", 14.).text_color(content(0.55)))
+                    .child(div().min_w_0().truncate().child(label))
+                    .when_some(dot, |d, color| {
+                        d.child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if account_enabled {
+                            this.open(Picker::Account, window, cx)
+                        }
+                    })),
+                )
+            })
             .child(
                 pill(
                     "quick-project",
@@ -1489,6 +1616,93 @@ impl QuickComposer {
                                 this.choose_permission(ix, window, cx)
                             }))
                     }),
+            )
+            .into_any_element()
+    }
+    fn account_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let accounts = self.account_options(cx);
+        let selected = self.selected_account_id(cx);
+        let statuses: Vec<Option<(crate::accounts::Tone, SharedString)>> = crate::accounts::get(cx)
+            .map(|center| {
+                let center = center.read(cx);
+                accounts
+                    .iter()
+                    .map(|a| center.compact_status(self.kind, &a.id))
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![None; accounts.len()]);
+        div()
+            .id("quick-accounts-list")
+            .debug_selector(|| "quick-accounts-list".into())
+            .role(Role::ListBox)
+            .aria_label("Accounts")
+            .track_focus(&self.account_focus)
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(content(0.08))
+            .p_2()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "down" => this.step(1, cx),
+                    "up" => this.step(-1, cx),
+                    "enter" | "space" => this.choose_account(this.highlight, window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .px_2()
+                    .pb_1p5()
+                    .text_size(px(11.))
+                    .text_color(content(0.45))
+                    .child(format!(
+                        "{} account · also saves as project default",
+                        self.kind.label()
+                    )),
+            )
+            .child(
+                div()
+                    .id("quick-accounts-scroll")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .children(accounts.into_iter().zip(statuses).enumerate().map(
+                        |(ix, (account, status))| {
+                            let is_selected = selected.as_deref() == Some(account.id.as_str());
+                            self.option_row(("quick-account-option", ix), ix == self.highlight, cx)
+                                .aria_label(account.label.clone())
+                                .aria_selected(is_selected)
+                                .px_2()
+                                .py(px(6.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icon("account-user", 14.).text_color(content(0.6)))
+                                .child(div().flex_1().min_w_0().truncate().child(account.label))
+                                .when_some(status, |d, (tone, text)| {
+                                    let ink = match tone {
+                                        crate::accounts::Tone::Low => amber(0.9),
+                                        crate::accounts::Tone::Exhausted => {
+                                            gpui::Hsla::from(gpui::rgb(0xf87171)).opacity(0.9)
+                                        }
+                                        _ => content(0.45),
+                                    };
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.))
+                                            .text_color(ink)
+                                            .child(text),
+                                    )
+                                })
+                                .when(is_selected, |d| {
+                                    d.child(icon("check-2", 14.).text_color(accent_color()))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose_account(ix, window, cx)
+                                }))
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -2053,6 +2267,7 @@ impl Render for QuickComposer {
                     .child(div().flex().flex_col().flex_shrink_0().opacity(fade).map(|d| match picker {
                         Some(Picker::Commands) => d.child(self.commands(cx)),
                         Some(Picker::Permissions) => d.child(self.permissions(cx)),
+                        Some(Picker::Account) => d.child(self.account_list(cx)),
                         Some(Picker::Project) => d.child(self.project_list(window, cx)),
                         Some(Picker::Workspace) => d.child(self.workspace_list(cx)),
                         Some(Picker::Branch) => d.children(self.git_picker.clone().map(|p| {
@@ -2191,6 +2406,7 @@ mod tests {
             Picker::Attachments,
             Picker::Workspace,
             Picker::Branch,
+            Picker::Account,
         ] {
             window
                 .update(cx, |view, window, cx| {
@@ -2207,6 +2423,80 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn account_picker_shows_for_multiple_accounts_and_saves_project_default(
+        cx: &mut TestAppContext,
+    ) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        cx.update(|cx| {
+            crate::accounts::install(store.clone(), cx);
+        });
+        let window = open(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // Hidden when the provider only has its default account.
+        assert!(visual.debug_bounds("quick-account").is_none());
+
+        let work = visual.update(|_, cx| {
+            let center = crate::accounts::get(cx).unwrap();
+            center.update(cx, |center, cx| {
+                let account = center.book.add(Kind::Codex, "Work").unwrap();
+                cx.notify();
+                account
+            })
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+
+        let trigger = visual
+            .debug_bounds("quick-account")
+            .expect("quick-account should show with multiple accounts");
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("quick-accounts-list").is_some());
+
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.picker == Some(Picker::Account));
+                view.choose_account(1, window, cx);
+                assert!(view.picker.is_none());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let center = crate::accounts::get(cx).unwrap();
+            let book = &center.read(cx).book;
+            assert_eq!(
+                book.project_override(Kind::Codex, "/work/app"),
+                Some(work.id.as_str())
+            );
+            assert_eq!(
+                book.selected(Kind::Codex, "/work/site"),
+                monocode_core::accounts::DEFAULT
+            );
+        });
+        assert_eq!(
+            crate::runtime::locked(&store)
+                .unwrap()
+                .provider_accounts()
+                .unwrap()
+                .project_override(Kind::Codex, "/work/app"),
+            Some(work.id.as_str())
+        );
+
+        // Hidden for providers that do not support multi-account profiles.
+        window
+            .update(visual, |view, _, cx| {
+                view.set_model(Kind::OpenCode, None, cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("quick-account").is_none());
     }
 
     #[gpui::test]

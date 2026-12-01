@@ -111,6 +111,7 @@ enum ComposerMenu {
     Recent,
     Access,
     Account,
+    WorkspaceAccount,
     Workspace,
     /// A Mono's model setting pill: 0 is effort, then each model control.
     Setting(usize),
@@ -217,6 +218,7 @@ pub(crate) struct Conversation {
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
     account_anchor: AnchorSlot,
+    workspace_account_anchor: AnchorSlot,
     workspace_anchor: AnchorSlot,
     git_action_anchor: AnchorSlot,
     /// Files this session's edit tools changed, across its whole history.
@@ -584,8 +586,15 @@ impl Conversation {
         });
         let account_usage = crate::accounts::get(cx).map(|center| {
             cx.observe(&center, |this, _, cx| {
+                this.refresh_open_account_menu(cx);
                 if this.settings.usage_limit.is_some() {
                     this.tick_usage(cx);
+                } else if !this.is_remote()
+                    && monocode_core::accounts::supports_profiles(Kind::from_id(
+                        &this.summary.provider,
+                    ))
+                {
+                    cx.notify();
                 }
             })
         });
@@ -674,6 +683,7 @@ impl Conversation {
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
             account_anchor: AnchorSlot::default(),
+            workspace_account_anchor: AnchorSlot::default(),
             workspace_anchor: AnchorSlot::default(),
             git_action_anchor: AnchorSlot::default(),
             session_edits: Vec::new(),
@@ -2035,14 +2045,12 @@ impl Conversation {
             }
             return;
         }
+        if let Some(id) = id.strip_prefix("workspace-account:") {
+            self.select_workspace_account(id, cx);
+            return;
+        }
         if let Some(id) = id.strip_prefix("usage-account:") {
-            if let Some(center) = crate::accounts::get(cx) {
-                let kind = Kind::from_id(&self.summary.provider);
-                if center.read(cx).book.exists(kind, id) {
-                    let profile = center.read(cx).profile(id);
-                    self.switch_account(profile, cx);
-                }
-            }
+            self.select_usage_account(id, cx);
             return;
         }
         if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
@@ -2382,6 +2390,7 @@ impl Conversation {
             ComposerMenu::Model | ComposerMenu::Recent => &self.model_anchor,
             ComposerMenu::Access => &self.access_anchor,
             ComposerMenu::Account => &self.account_anchor,
+            ComposerMenu::WorkspaceAccount => &self.workspace_account_anchor,
             ComposerMenu::Workspace => &self.workspace_anchor,
             ComposerMenu::GitActions => &self.git_action_anchor,
             ComposerMenu::Setting(ix) => self
@@ -2416,17 +2425,26 @@ impl Conversation {
             .update(cx, |completion, cx| completion.dismiss(cx));
         self.git_picker = None;
         self.git_events = None;
+        if matches!(kind, ComposerMenu::Account | ComposerMenu::WorkspaceAccount)
+            && let Some(center) = crate::accounts::get(cx)
+        {
+            let provider = Kind::from_id(&self.summary.provider);
+            center.update(cx, |center, cx| center.load_provider(provider, false, cx));
+        }
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(kind, &mut events, window, cx);
-        // The recent models open on the current one.
-        let current = (kind == ComposerMenu::Recent)
-            .then(|| {
-                items.iter().find_map(|item| match item {
-                    MenuItem::Action(action) if action.checked => Some(action.id.clone()),
-                    _ => None,
-                })
+        // The recent models and account pickers open on the current choice.
+        let current = matches!(
+            kind,
+            ComposerMenu::Recent | ComposerMenu::Account | ComposerMenu::WorkspaceAccount
+        )
+        .then(|| {
+            items.iter().find_map(|item| match item {
+                MenuItem::Action(action) if action.checked => Some(action.id.clone()),
+                _ => None,
             })
-            .flatten();
+        })
+        .flatten();
         let menu = cx.new(|cx| {
             let menu = Menu::new(label, items, window, cx)
                 .width(width)
@@ -2471,27 +2489,18 @@ impl Conversation {
     ) -> (&'static str, Vec<MenuItem>, f32, MenuStyle) {
         let provider = Kind::from_id(&self.summary.provider);
         match kind {
-            ComposerMenu::Account => {
-                let items = crate::accounts::get(cx)
-                    .map(|center| {
-                        center
-                            .read(cx)
-                            .book
-                            .list(provider)
-                            .into_iter()
-                            .map(|account| {
-                                MenuAction::new(
-                                    format!("usage-account:{}", account.id),
-                                    account.label,
-                                )
-                                .checked(account.id == self.settings.account.id)
-                                .into()
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                ("Switch account", items, 250., MenuStyle::Explorer)
-            }
+            ComposerMenu::Account => (
+                "Switch account",
+                self.account_menu_items("usage-account", false, cx),
+                250.,
+                MenuStyle::Explorer,
+            ),
+            ComposerMenu::WorkspaceAccount => (
+                "Account",
+                self.account_menu_items("workspace-account", true, cx),
+                250.,
+                MenuStyle::Explorer,
+            ),
             ComposerMenu::Workspace => {
                 let picker = cx.new(|cx| {
                     GitPicker::new(
@@ -2838,9 +2847,13 @@ impl Conversation {
             .map(|open| {
                 menu_popover(&open.menu, Anchor::Slot(self.anchor(open.kind).clone()), cx)
                     .side(Side::Top)
-                    .when(open.kind == ComposerMenu::Account, |p| {
-                        p.width(250.).max_height(260.)
-                    })
+                    .when(
+                        matches!(
+                            open.kind,
+                            ComposerMenu::Account | ComposerMenu::WorkspaceAccount
+                        ),
+                        |p| p.width(250.).max_height(260.),
+                    )
             })
             .into_iter()
             .collect();
@@ -3187,6 +3200,7 @@ impl Conversation {
                         })),
                 )
             })
+            .children(self.workspace_account_trigger(cx))
             .child(
                 div()
                     .ml_auto()

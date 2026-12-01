@@ -8,7 +8,8 @@ use crate::{
     runtime::{Database, locked},
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, Focusable, Global, Subscription, Task, Window, prelude::*,
+    App, Context, Entity, EventEmitter, Focusable, Global, SharedString, Subscription, Task,
+    Window, prelude::*,
 };
 use monocode_core::{
     accounts::{self, Account, AuthAction, Book, Profile},
@@ -128,7 +129,7 @@ impl Cached {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
     Ready,
     Low,
@@ -435,6 +436,20 @@ impl Accounts {
                 .map(|e| e.message.clone())
                 .unwrap_or_else(|| "Usage unavailable".into()),
             detail: None,
+        }
+    }
+    /// Compact single-line status for lightweight account menus, omitted when no
+    /// usage probe has run yet.
+    pub(crate) fn compact_status(&self, kind: Kind, id: &str) -> Option<(Tone, SharedString)> {
+        let key = Key::new(kind, self.profile(id), None);
+        let state = self.usage.get(&key)?;
+        let status = self.status(kind, id);
+        match status.tone {
+            Tone::Ready => Some((Tone::Ready, "Ready".into())),
+            Tone::Low => Some((Tone::Low, status.detail.unwrap_or(status.label).into())),
+            Tone::Exhausted => Some((Tone::Exhausted, "Exhausted".into())),
+            Tone::Checking if state.fetching => Some((Tone::Checking, "Checking…".into())),
+            Tone::Checking | Tone::Unknown => None,
         }
     }
     pub(crate) fn refresh(&mut self, key: Key, force: bool, cx: &mut Context<Self>) {
@@ -1121,5 +1136,113 @@ mod tests {
             Key::new(Kind::Pi, Profile::default(), Some("anthropic/model")),
             Key::new(Kind::Pi, Profile::default(), Some("openai-codex/model"))
         );
+    }
+
+    #[gpui::test]
+    fn compact_status_maps_usage_tones_and_omits_unprobed_or_unknown_states(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            monocode_core::store::Store::open(Path::new(":memory:")).unwrap(),
+        ));
+        let center =
+            cx.new(|cx| Accounts::new(PathBuf::from("/fixture"), Book::default(), store, cx));
+        center.update(cx, |accounts, _| {
+            let id = monocode_core::accounts::DEFAULT;
+            let key = Key::new(Kind::Claude, accounts.profile(id), None);
+
+            // Unprobed account has no entry -> None.
+            assert_eq!(accounts.compact_status(Kind::Claude, id), None);
+
+            // Entry exists but not fetching and no snapshot/error -> None.
+            accounts.usage.insert(key.clone(), Cached::default());
+            assert_eq!(accounts.compact_status(Kind::Claude, id), None);
+
+            // Actively fetching -> Checking….
+            accounts.usage.insert(
+                key.clone(),
+                Cached {
+                    fetching: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                accounts.compact_status(Kind::Claude, id),
+                Some((Tone::Checking, "Checking…".into()))
+            );
+
+            // Error with no snapshot -> Unknown -> None.
+            accounts.usage.insert(
+                key.clone(),
+                Cached {
+                    error: Some(FetchError {
+                        message: "Offline".into(),
+                        unavailable: false,
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(accounts.compact_status(Kind::Claude, id), None);
+
+            // >20% headroom -> Ready.
+            accounts.usage.insert(
+                key.clone(),
+                Cached {
+                    snapshot: Some(Snapshot {
+                        windows: vec![usage::Window {
+                            used_percent: 40.,
+                            minutes: 300,
+                            resets_at: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                accounts.compact_status(Kind::Claude, id),
+                Some((Tone::Ready, "Ready".into()))
+            );
+
+            // <=20% headroom -> Low with percent left.
+            accounts.usage.insert(
+                key.clone(),
+                Cached {
+                    snapshot: Some(Snapshot {
+                        windows: vec![usage::Window {
+                            used_percent: 85.,
+                            minutes: 300,
+                            resets_at: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                accounts.compact_status(Kind::Claude, id),
+                Some((Tone::Low, "15% left".into()))
+            );
+
+            // 0% headroom -> Exhausted.
+            accounts.usage.insert(
+                key,
+                Cached {
+                    snapshot: Some(Snapshot {
+                        windows: vec![usage::Window {
+                            used_percent: 100.,
+                            minutes: 300,
+                            resets_at: None,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                accounts.compact_status(Kind::Claude, id),
+                Some((Tone::Exhausted, "Exhausted".into()))
+            );
+        });
     }
 }
