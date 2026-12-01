@@ -19,7 +19,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 
 | Platform | Monocode Native (this fork) | Build from source |
 | --- | --- | --- |
-| macOS, Apple Silicon | [MonocodeNative_0.16.0-fork.2_aarch64.dmg](https://github.com/bubb4rd/monocode/releases/download/fork-v0.16.0-2/MonocodeNative_0.16.0-fork.2_aarch64.dmg) | `npm run native:install` |
+| macOS, Apple Silicon | [MonocodeNative_0.16.0-fork.3_aarch64.dmg](https://github.com/bubb4rd/monocode/releases/download/fork-v0.16.0-3/MonocodeNative_0.16.0-fork.3_aarch64.dmg) | `npm run native:install` |
 | macOS, Intel | [Build from source](#monocode-native-preview) | `npm run native:install` |
 | Linux, x86_64 | [Build from source](#monocode-native-preview) | See [Linux setup](docs/install.md) |
 | Windows, x86_64 | [Build from source](#monocode-native-preview) | See [build setup](docs/building.md) |
