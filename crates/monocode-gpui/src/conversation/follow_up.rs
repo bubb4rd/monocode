@@ -633,8 +633,10 @@ mod tests {
                         .painted_quads()
                         .into_iter()
                         .find(|quad| {
-                            (quad.corner_radii.top_left.0 / window.scale_factor() - 12.).abs() < 0.1
-                                && quad.bounds.size.width.0 / window.scale_factor() > 300.
+                            let scale = window.scale_factor();
+                            (quad.corner_radii.top_left.0 / scale - 12.).abs() < 0.1
+                                && (quad.corner_radii.bottom_left.0 / scale - 12.).abs() < 0.1
+                                && quad.bounds.size.width.0 / scale > 300.
                         })
                         .expect("the composer surface must be painted");
                     (

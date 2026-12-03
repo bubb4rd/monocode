@@ -1,5 +1,9 @@
 use super::*;
-use gpui::{Div, ElementId, FontWeight, Hsla, Stateful};
+use crate::card_surface::{
+    self, CardTone, MONO_CARD_MAX_WIDTH, amber_ink, danger_ink, emerald_ink, emerald_on_ink,
+    quiet_ink, secondary_ink, working_ink,
+};
+use gpui::{Div, ElementId, FontWeight, Stateful};
 use monocode_core::mono::{CardOutcome, MonoProposal, PeerStatus};
 use monocode_core::project_appearance::ProjectAppearance;
 use serde_json::{Value, json};
@@ -25,73 +29,8 @@ pub(crate) struct CardUiState {
     pub project_appearances: HashMap<String, ProjectAppearance>,
 }
 
-fn primary_button_colors(enabled: bool) -> (Hsla, Hsla) {
-    if let Some(pair) = primary_action(enabled) {
-        return pair;
-    }
-    if enabled {
-        (content(1.), if is_light() { white(1.) } else { black(1.) })
-    } else {
-        (content(0.1), content(0.45))
-    }
-}
-
-fn emerald_ink() -> Hsla {
-    if is_light() {
-        rgb(0x047857).into()
-    } else {
-        rgb(0x34d399).into()
-    }
-}
-
-fn emerald_on_ink() -> Hsla {
-    // High-contrast glyph color on top of emerald_ink() fills (~5.4:1 light, ~9.8:1 dark).
-    if is_light() {
-        white(1.)
-    } else {
-        rgb(0x062e22).into()
-    }
-}
-
-fn danger_ink() -> Hsla {
-    if is_light() {
-        rgb(0xb91c1c).into()
-    } else {
-        rgb(0xf87171).into()
-    }
-}
-
-fn secondary_ink() -> Hsla {
-    // Keeps secondary card text >= 4.5:1 WCAG AA in dark and light themes.
-    content(0.68)
-}
-
-fn card_surface() -> Div {
-    div()
-        .w_full()
-        .max_w(px(520.))
-        .rounded_xl()
-        .border_1()
-        .border_color(content(0.14))
-        .bg(content(0.03))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-}
-
-fn chip(label: impl Into<SharedString>, mono_font: bool) -> Div {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(content(0.12))
-        .bg(content(0.05))
-        .px_2()
-        .py(px(3.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(content(0.82))
-        .when(mono_font, |d| d.font_family("Menlo"))
-        .child(label.into())
+fn card_plate(tone: CardTone) -> Div {
+    card_surface::plate(tone).max_w(px(MONO_CARD_MAX_WIDTH))
 }
 
 fn project_appearance_for(
@@ -164,94 +103,8 @@ fn proposal_project_item(
         )
 }
 
-fn quiet_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .cursor_pointer()
-        .h(px(32.))
-        .px_2p5()
-        .rounded_md()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(content(0.76))
-        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-        .child(label)
-}
-
-fn secondary_btn(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .cursor_pointer()
-        .h(px(32.))
-        .px_3()
-        .rounded_md()
-        .border_1()
-        .border_color(content(0.14))
-        .bg(content(0.04))
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(content(0.88))
-        .hover(|s| {
-            s.bg(content(0.1))
-                .border_color(content(0.22))
-                .text_color(content(1.))
-        })
-        .child(label)
-}
-
-fn primary_btn(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-) -> Stateful<Div> {
-    let label = label.into();
-    let (bg, fg) = primary_button_colors(enabled);
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .when(enabled, |d| d.cursor_pointer())
-        .h(px(32.))
-        .px_3()
-        .rounded_md()
-        .bg(bg)
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
-        .when(enabled, |d| d.hover(|s| s.opacity(0.9)))
-        .child(label)
-}
-
-/// The chat's one-line cards: a 12px-round outline that brightens on hover.
 fn line_card(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .flex()
-        .max_w(px(384.))
-        .min_w_0()
-        .items_center()
-        .gap_2p5()
-        .rounded_xl()
-        .border_1()
-        .border_color(content(0.1))
-        .line_height(px(20.))
-        .hover(|s| s.border_color(content(0.2)).bg(content(0.05)))
+    card_surface::line_plate(id)
 }
 
 struct ChoiceOption {
@@ -293,7 +146,7 @@ fn parse_choice_options(value: &Value) -> Vec<ChoiceOption> {
         .collect()
 }
 
-/// Single-select and multi-select decision cards (Variation B v2 single-surface).
+/// Single-select and multi-select decision cards (Soft Wash surface).
 fn choices(
     value: &Value,
     chosen: Option<&str>,
@@ -347,16 +200,29 @@ fn choices(
         HashSet::new()
     };
 
+    let tone = if answered {
+        CardTone::Emerald
+    } else {
+        CardTone::Amber
+    };
     let has_header = question.is_some() || note.is_some() || (multi && !answered);
     let has_question = question.is_some();
-    let header_status: Option<(&'static str, Hsla)> = if answered {
-        Some(("Answered", emerald_ink()))
+    let status_badge: AnyElement = if answered {
+        card_surface::status_quiet("Answered", emerald_ink())
+            .child(icon("check", 12.).text_color(emerald_ink()))
+            .into_any_element()
     } else if multi {
-        Some(("Multi-select", secondary_ink()))
+        card_surface::status_quiet("Multi-select", quiet_ink()).into_any_element()
     } else {
-        None
+        card_surface::status_loud(
+            "Needs choice",
+            CardTone::Amber,
+            Some(card_surface::status_dot(amber_ink()).into_any_element()),
+        )
+        .into_any_element()
     };
-    let mut card = card_surface().debug_selector({
+
+    let mut card = card_plate(tone).debug_selector({
         let card_id = card_id.clone();
         move || format!("mono-choices-card-{card_id}")
     });
@@ -365,44 +231,33 @@ fn choices(
         let show_fallback_multi = !has_question && note.is_none() && multi && !answered;
         card = card.child(
             div()
-                .px_4()
-                .py_3()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(2.))
                 .when_some(question, |d, q| {
                     d.child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
-                            .gap_2()
+                            .gap_3()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
+                                    .text_size(px(13.5))
+                                    .line_height(px(19.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
+                                    .text_color(content(0.96))
                                     .child(q),
                             )
-                            .when_some(header_status, |d, (label, color)| {
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(color)
-                                        .child(label),
-                                )
-                            }),
+                            .child(status_badge),
                     )
                 })
                 .when_some(note, |d, n| {
                     d.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(12.5))
                             .line_height(px(18.))
                             .text_color(secondary_ink())
                             .child(n),
@@ -422,133 +277,156 @@ fn choices(
 
     let labels_for_submit: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
     let selected_count = picked_set.len();
+    let option_count = options.len();
 
-    for (ix, option) in options.into_iter().enumerate() {
-        let checked = picked_set.contains(&ix);
-        let mark = if multi {
-            if checked {
-                div()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .rounded_sm()
-                    .bg(emerald_ink())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("check", 11.).text_color(emerald_on_ink()))
-            } else {
-                div()
-                    .size(px(16.))
-                    .flex_shrink_0()
-                    .rounded_sm()
-                    .border(px(1.5))
-                    .border_color(content(0.4))
-            }
-        } else if checked {
-            div()
-                .size(px(16.))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(emerald_ink())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon("check", 11.).text_color(emerald_on_ink()))
-        } else {
-            div()
-                .size(px(16.))
-                .flex_shrink_0()
-                .rounded_full()
-                .border(px(1.5))
-                .border_color(content(0.4))
-        };
-
-        let answer = option.label.clone();
-        let toggle_card_id = card_id.clone();
-        let row_border = has_header || ix > 0;
-        card = card.child(
-            div()
-                .id(SharedString::from(format!("mono-choice-{card_id}-{ix}")))
-                .debug_selector(move || format!("mono-choice-{ix}"))
-                .role(Role::Button)
-                .aria_label(option.label.clone())
-                .aria_toggled(if checked {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .min_h(px(44.))
-                .px_4()
-                .py_2p5()
-                .flex()
-                .items_center()
-                .gap_3()
-                .when(row_border, |d| d.border_t_1().border_color(content(0.12)))
-                .when(checked && !answered, |d| d.bg(content(0.05)))
-                .when(answered && !checked, |d| d.opacity(0.45))
-                .when(!answered, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(content(0.06)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if multi {
-                                let set = this
-                                    .mono_cards
-                                    .multi_selected
-                                    .entry(toggle_card_id.clone())
-                                    .or_default();
-                                if !set.remove(&ix) {
-                                    set.insert(ix);
-                                }
-                                cx.notify();
-                            } else {
-                                cx.emit(CardAction(json!({"type":"choice","text":answer})));
-                            }
-                        }))
-                })
-                .child(mark)
-                .child(
+    if option_count > 0 {
+        let option_rows: Vec<_> = options
+            .into_iter()
+            .enumerate()
+            .map(|(ix, option)| {
+                let checked = picked_set.contains(&ix);
+                let mark = if multi {
+                    if checked {
+                        div()
+                            .size(px(17.))
+                            .mt(px(1.))
+                            .flex_shrink_0()
+                            .rounded(px(5.))
+                            .bg(emerald_ink())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("check", 10.5).text_color(emerald_on_ink()))
+                    } else {
+                        div()
+                            .size(px(17.))
+                            .mt(px(1.))
+                            .flex_shrink_0()
+                            .rounded(px(5.))
+                            .bg(content(0.08))
+                            .border_1()
+                            .border_color(content(0.18))
+                    }
+                } else if checked {
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .size(px(17.))
+                        .mt(px(1.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(emerald_ink())
                         .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(13.))
-                                        .line_height(px(19.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(content(1.))
-                                        .child(option.label),
-                                )
-                                .when(option.recommended, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(emerald_ink())
-                                            .child("Recommended"),
-                                    )
-                                }),
-                        )
-                        .when_some(option.detail, |d, detail| {
-                            d.child(
+                        .items_center()
+                        .justify_center()
+                        .child(icon("check", 10.5).text_color(emerald_on_ink()))
+                } else {
+                    div()
+                        .size(px(17.))
+                        .mt(px(1.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(content(0.08))
+                        .border_1()
+                        .border_color(content(0.18))
+                };
+
+                let answer = option.label.clone();
+                let toggle_card_id = card_id.clone();
+                div()
+                    .id(SharedString::from(format!("mono-choice-{card_id}-{ix}")))
+                    .debug_selector(move || format!("mono-choice-{ix}"))
+                    .role(Role::Button)
+                    .aria_label(option.label.clone())
+                    .aria_toggled(if checked {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .min_h(px(38.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .when(checked, |d| d.bg(card_surface::well_row_selected()))
+                    .when(answered && !checked, |d| d.opacity(0.38))
+                    .when(!answered, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(card_surface::well_row_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if multi {
+                                    let set = this
+                                        .mono_cards
+                                        .multi_selected
+                                        .entry(toggle_card_id.clone())
+                                        .or_default();
+                                    if !set.remove(&ix) {
+                                        set.insert(ix);
+                                    }
+                                    cx.notify();
+                                } else {
+                                    cx.emit(CardAction(json!({"type":"choice","text":answer})));
+                                }
+                            }))
+                    })
+                    .child(mark)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .line_height(px(17.))
-                                    .text_color(secondary_ink())
-                                    .child(detail),
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(content(0.96))
+                                            .child(option.label),
+                                    )
+                                    .when(option.recommended, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(emerald_ink())
+                                                .child("Recommended"),
+                                        )
+                                    }),
                             )
-                        }),
-                ),
-        );
+                            .when_some(option.detail, |d, detail| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(17.))
+                                        .text_color(secondary_ink())
+                                        .child(detail),
+                                )
+                            }),
+                    )
+            })
+            .collect();
+
+        if option_count > 6 {
+            card = card.child(
+                card_surface::well()
+                    .id(SharedString::from(format!("mono-choices-scroll-{card_id}")))
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .children(option_rows),
+            );
+        } else {
+            card = card.child(card_surface::well().children(option_rows));
+        }
     }
 
     if !answered {
@@ -564,10 +442,6 @@ fn choices(
             };
             card = card.child(
                 div()
-                    .border_t_1()
-                    .border_color(content(0.12))
-                    .px_4()
-                    .py_2p5()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -581,14 +455,16 @@ fn choices(
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .text_color(secondary_ink())
+                                    .pl(px(4.))
+                                    .text_size(px(11.5))
+                                    .text_color(quiet_ink())
                                     .child(status_text),
                             )
                             .child(
-                                quiet_btn(
+                                card_surface::text_btn(
                                     SharedString::from(format!("mono-choice-type-{card_id}")),
                                     "Type your answer",
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     |_, _, _, cx| {
@@ -598,7 +474,7 @@ fn choices(
                             ),
                     )
                     .child(
-                        primary_btn(
+                        card_surface::primary_btn(
                             SharedString::from(format!("mono-choice-send-{card_id}")),
                             "Send selected",
                             can_send,
@@ -627,29 +503,29 @@ fn choices(
             );
         } else {
             card = card.child(
-                div()
-                    .id(SharedString::from(format!("mono-choice-type-{card_id}")))
-                    .debug_selector(|| "mono-choice-type-answer".into())
-                    .role(Role::Button)
-                    .aria_label("Type your answer")
-                    .cursor_pointer()
-                    .border_t_1()
-                    .border_color(content(0.12))
-                    .min_h(px(40.))
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(secondary_ink())
-                    .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
-                    .child(icon("pencil-edit", 14.).text_color(secondary_ink()))
-                    .child("Type your answer")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(CardAction(json!({"type":"focus-composer"})));
-                    })),
+                div().flex().items_center().justify_between().child(
+                    div()
+                        .id(SharedString::from(format!("mono-choice-type-{card_id}")))
+                        .debug_selector(|| "mono-choice-type-answer".into())
+                        .role(Role::Button)
+                        .aria_label("Type your answer")
+                        .cursor_pointer()
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(quiet_ink())
+                        .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                        .child(icon("pencil-edit", 13.).text_color(quiet_ink()))
+                        .child("Type your answer")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(CardAction(json!({"type":"focus-composer"})));
+                        })),
+                ),
             );
         }
     } else if let Some(reply) = chosen {
@@ -663,10 +539,6 @@ fn choices(
             card = card.child(
                 div()
                     .debug_selector(|| "mono-choices-custom-reply".into())
-                    .border_t_1()
-                    .border_color(content(0.12))
-                    .px_4()
-                    .py_2p5()
                     .flex()
                     .items_center()
                     .gap_1p5()
@@ -679,10 +551,6 @@ fn choices(
         } else if !has_question {
             card = card.child(
                 div()
-                    .border_t_1()
-                    .border_color(content(0.12))
-                    .px_4()
-                    .py_2p5()
                     .flex()
                     .items_center()
                     .gap_1p5()
@@ -697,7 +565,7 @@ fn choices(
     card.into_any_element()
 }
 
-/// Mono proposal card (`type: "mono"`), Variation B v2 single-surface with
+/// Mono proposal card (`type: "mono"`), Soft Wash surface with
 /// `Inspect SOUL`, inline `Edit`, `Not now`, and `Create Mono` / `Open <Name>`.
 fn mono_proposal(
     value: &Value,
@@ -744,93 +612,91 @@ fn mono_proposal(
     let editing = is_pending && ui.editing_proposal.contains_key(&card_id);
     let soul_open = is_pending && !editing && ui.expanded_soul.contains(&card_id);
 
-    let (status_label, status_color) = match status {
-        "created" => ("Created".to_string(), emerald_ink()),
-        "removed" => ("Removed".to_string(), secondary_ink()),
-        "dismissed" => ("Not now".to_string(), secondary_ink()),
-        _ if name_taken => ("Name taken".to_string(), danger_ink()),
+    let tone = match status {
+        "created" => CardTone::Emerald,
+        "removed" | "dismissed" => CardTone::Muted,
+        _ if name_taken => CardTone::Danger,
+        _ => CardTone::Neutral,
+    };
+
+    let status_badge: AnyElement = match status {
+        "created" => card_surface::status_quiet("Created", emerald_ink())
+            .child(icon("check", 12.).text_color(emerald_ink()))
+            .into_any_element(),
+        "removed" => card_surface::status_quiet("Removed", quiet_ink()).into_any_element(),
+        "dismissed" => card_surface::status_quiet("Not now", quiet_ink()).into_any_element(),
+        _ if name_taken => {
+            card_surface::status_loud("Name taken", CardTone::Danger, None).into_any_element()
+        }
         _ => match &template {
-            Some(tpl) => (format!("Template {tpl}"), secondary_ink()),
-            None => ("Proposal".to_string(), secondary_ink()),
+            Some(tpl) => card_surface::status_quiet(format!("Template {tpl}"), quiet_ink())
+                .into_any_element(),
+            None => card_surface::status_quiet("Proposal", quiet_ink()).into_any_element(),
         },
     };
 
-    let mut card = card_surface().debug_selector({
+    let mut card = card_plate(tone).debug_selector({
         let card_id = card_id.clone();
         move || format!("mono-proposal-card-{card_id}")
     });
 
-    // Header + metadata section
-    let mut top = div().px_4().py_3p5().flex().flex_col().gap_2p5().child(
+    // Header
+    card = card.child(
         div()
             .flex()
             .items_start()
+            .justify_between()
             .gap_3()
             .child(
                 div()
-                    .size(px(36.))
-                    .flex_shrink_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.05))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(avatar::portrait(
+                    .items_start()
+                    .gap(px(10.))
+                    .child(card_surface::lead_mark(avatar::portrait(
                         value["logo"].as_str(),
                         &mascot,
                         color,
                         "idle",
                         22.,
                         true,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    )))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
+                                    .text_size(px(13.5))
+                                    .line_height(px(19.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
+                                    .text_color(content(0.96))
                                     .child(name.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(status_color)
-                                    .child(status_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(secondary_ink())
-                            .child(purpose.clone()),
+                            .when(!purpose.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .line_height(px(18.))
+                                        .text_color(secondary_ink())
+                                        .child(purpose.clone()),
+                                )
+                            }),
                     ),
-            ),
+            )
+            .child(status_badge),
     );
 
     if let Some(note_text) = note {
-        top = top.child(
+        card = card.child(
             div()
+                .pl(px(34.))
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(secondary_ink())
@@ -839,8 +705,9 @@ fn mono_proposal(
     }
 
     if is_pending && name_taken && !editing {
-        top = top.child(
+        card = card.child(
             div()
+                .pl(px(34.))
                 .debug_selector(|| "mono-proposal-name-taken-hint".into())
                 .text_size(px(12.))
                 .line_height(px(18.))
@@ -851,6 +718,7 @@ fn mono_proposal(
 
     if !projects.is_empty() || model.is_some() {
         let mut meta_row = div()
+            .pl(px(34.))
             .debug_selector(|| "mono-proposal-projects".into())
             .flex()
             .flex_wrap()
@@ -868,63 +736,51 @@ fn mono_proposal(
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .text_size(px(12.))
+                    .text_size(px(11.5))
                     .line_height(px(16.))
-                    .font_family("Menlo")
+                    .font_family(crate::fonts::mono())
                     .text_color(secondary_ink())
                     .when_some(harness, |d, h| d.child(provider_icon(h, 14.)))
                     .child(model_name.clone()),
             );
         }
-        top = top.child(meta_row);
+        card = card.child(meta_row);
     }
 
-    card = card.child(top);
-
-    // Hairline-separated Inspect SOUL disclosure (zero nested card boxes)
+    // Borderless recessed Inspect SOUL disclosure
     if soul_open {
         card = card.child(
-            div()
-                .border_t_1()
-                .border_color(content(0.12))
-                .px_4()
-                .py_3()
-                .bg(content(0.02))
-                .flex()
-                .flex_col()
-                .gap_1p5()
+            card_surface::well_padded()
+                .id(SharedString::from(format!(
+                    "mono-proposal-soul-scroll-{card_id}"
+                )))
+                .max_h(px(220.))
+                .overflow_y_scroll()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(secondary_ink())
+                        .text_color(quiet_ink())
                         .child("Seeded SOUL.md"),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(content(0.84))
+                        .text_color(content(0.86))
                         .child(soul_preview.clone()),
                 ),
         );
     }
 
-    // Hairline-separated inline Edit form
+    // Borderless recessed inline Edit form
     if editing && let Some(fields) = ui.editing_proposal.get(&card_id) {
         let name_input = fields.name.clone();
         let purpose_input = fields.purpose.clone();
         let soul_input = fields.soul.clone();
         card = card.child(
-            div()
-                .border_t_1()
-                .border_color(content(0.12))
-                .px_4()
-                .py_3()
-                .bg(content(0.02))
-                .flex()
-                .flex_col()
-                .gap_2p5()
+            card_surface::well_padded()
+                .gap(px(10.))
                 .child(
                     div()
                         .flex()
@@ -932,21 +788,12 @@ fn mono_proposal(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(secondary_ink())
+                                .text_color(quiet_ink())
                                 .child("Name"),
                         )
-                        .child(
-                            div()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(content(0.16))
-                                .bg(content(0.04))
-                                .px_2p5()
-                                .py_1p5()
-                                .child(name_input),
-                        ),
+                        .child(card_surface::input_shell().child(name_input)),
                 )
                 .child(
                     div()
@@ -955,21 +802,12 @@ fn mono_proposal(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(secondary_ink())
+                                .text_color(quiet_ink())
                                 .child("Purpose"),
                         )
-                        .child(
-                            div()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(content(0.16))
-                                .bg(content(0.04))
-                                .px_2p5()
-                                .py_1p5()
-                                .child(purpose_input),
-                        ),
+                        .child(card_surface::input_shell().child(purpose_input)),
                 )
                 .child(
                     div()
@@ -978,19 +816,13 @@ fn mono_proposal(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(secondary_ink())
+                                .text_color(quiet_ink())
                                 .child("Seeded SOUL.md"),
                         )
                         .child(
-                            div()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(content(0.16))
-                                .bg(content(0.04))
-                                .px_2p5()
-                                .py_1p5()
+                            card_surface::input_shell()
                                 .max_h(px(120.))
                                 .overflow_hidden()
                                 .child(soul_input),
@@ -1013,10 +845,6 @@ fn mono_proposal(
         let can_create = !name_taken || editing;
 
         div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1027,30 +855,39 @@ fn mono_proposal(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        quiet_btn(
-                            SharedString::from(format!("mono-proposal-soul-{card_id}")),
-                            if soul_open {
-                                "Hide SOUL"
-                            } else {
-                                "Inspect SOUL"
-                            },
+                    .when(!editing, |d| {
+                        d.child(
+                            card_surface::text_btn(
+                                SharedString::from(format!("mono-proposal-soul-{card_id}")),
+                                if soul_open {
+                                    "Hide SOUL"
+                                } else {
+                                    "Inspect SOUL"
+                                },
+                                soul_open,
+                            )
+                            .aria_expanded(soul_open)
+                            .debug_selector(|| "mono-proposal-inspect-soul".into())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !this.mono_cards.expanded_soul.remove(&soul_id) {
+                                        this.mono_cards.expanded_soul.insert(soul_id.clone());
+                                    }
+                                    this.remeasure_mono_card(row_ix, cx);
+                                },
+                            )),
                         )
-                        .debug_selector(|| "mono-proposal-inspect-soul".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.mono_cards.expanded_soul.remove(&soul_id) {
-                                this.mono_cards.expanded_soul.insert(soul_id.clone());
-                            }
-                            this.remeasure_mono_card(row_ix, cx);
-                        })),
-                    )
+                    })
                     .child(
-                        quiet_btn(
+                        card_surface::text_btn(
                             SharedString::from(format!("mono-proposal-edit-{card_id}")),
                             if editing { "Cancel edit" } else { "Edit" },
+                            editing,
                         )
+                        .aria_expanded(editing)
                         .debug_selector(|| "mono-proposal-edit".into())
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.mono_cards.expanded_soul.remove(&edit_id);
                             if this.mono_cards.editing_proposal.remove(&edit_id).is_none() {
                                 let name_in = cx.new(|cx| {
                                     let mut f = Input::field("Name", "Name", content(0.45), cx);
@@ -1094,7 +931,7 @@ fn mono_proposal(
                     .items_center()
                     .gap_2()
                     .child(
-                        secondary_btn(
+                        card_surface::tonal_btn(
                             SharedString::from(format!("mono-proposal-dismiss-{card_id}")),
                             "Not now",
                         )
@@ -1110,7 +947,7 @@ fn mono_proposal(
                         })),
                     )
                     .child(
-                        primary_btn(
+                        card_surface::primary_btn(
                             SharedString::from(format!("mono-proposal-create-{card_id}")),
                             "Create Mono",
                             can_create,
@@ -1151,10 +988,6 @@ fn mono_proposal(
     {
         let open_label = format!("Open {name}");
         div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1171,7 +1004,7 @@ fn mono_proposal(
                     .child("First-turn kickoff sent"),
             )
             .child(
-                secondary_btn(
+                card_surface::tonal_btn(
                     SharedString::from(format!("mono-proposal-open-{card_id}")),
                     open_label,
                 )
@@ -1189,14 +1022,7 @@ fn mono_proposal(
             "dismissed" => "Dismissed",
             _ => "Closed",
         };
-        div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
-            .text_size(px(12.))
-            .text_color(secondary_ink())
-            .child(note)
+        div().text_size(px(12.)).text_color(quiet_ink()).child(note)
     };
 
     card.child(footer).into_any_element()
@@ -1225,6 +1051,7 @@ fn mono_request(
         .map(str::to_owned);
 
     let expanded = ui.expanded_request.contains(&card_id);
+    let still = cx.reduce_motion();
     let verb = if purpose == "handoff" {
         "Handed to"
     } else {
@@ -1235,32 +1062,52 @@ fn mono_request(
     } else {
         "mono-send"
     };
-    let (status_label, status_color) = match status {
-        "answered" => ("Answered", emerald_ink()),
-        "failed" => ("Failed", danger_ink()),
-        _ => ("Pending", secondary_ink()),
+    let tone = match status {
+        "answered" => CardTone::Emerald,
+        "failed" => CardTone::Danger,
+        _ => CardTone::Working,
+    };
+    let mark_color = match tone {
+        CardTone::Emerald => emerald_ink(),
+        CardTone::Danger => danger_ink(),
+        _ => working_ink(),
     };
 
-    let status_mark = if status == "pending" {
-        crate::pulse::looping(
-            SharedString::from(format!("mono-req-loader-{card_id}")),
-            std::time::Duration::from_secs(1),
-            crate::pulse::Rate::Half,
-            move |turn| {
-                icon("loader-03", 13.)
-                    .text_color(status_color)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(turn)))
-            },
+    let status_badge: AnyElement = match status {
+        "answered" => card_surface::status_quiet("Answered", emerald_ink())
+            .child(icon("check", 12.).text_color(emerald_ink()))
+            .into_any_element(),
+        "failed" => card_surface::status_loud(
+            "Failed",
+            CardTone::Danger,
+            Some(
+                icon("alert-circle", 11.)
+                    .text_color(danger_ink())
+                    .into_any_element(),
+            ),
         )
-        .into_any_element()
-    } else if status == "answered" {
-        icon("check-circle", 13.)
-            .text_color(status_color)
-            .into_any_element()
-    } else {
-        icon("alert-circle", 13.)
-            .text_color(status_color)
-            .into_any_element()
+        .into_any_element(),
+        _ => {
+            let leading = if still {
+                card_surface::status_dot(working_ink()).into_any_element()
+            } else {
+                crate::pulse::looping(
+                    SharedString::from(format!("mono-req-loader-{card_id}")),
+                    std::time::Duration::from_secs(1),
+                    crate::pulse::Rate::Half,
+                    move |turn| {
+                        icon("loader-03", 11.)
+                            .text_color(working_ink())
+                            .with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                                turn,
+                            )))
+                    },
+                )
+                .into_any_element()
+            };
+            card_surface::status_loud("Working", CardTone::Working, Some(leading))
+                .into_any_element()
+        }
     };
 
     let toggle_id = card_id.clone();
@@ -1268,54 +1115,44 @@ fn mono_request(
     let open_id_footer = to_id.clone();
     let open_label = format!("Open {to_name}");
 
-    let mut card = card_surface().debug_selector({
+    let mut card = card_plate(tone).debug_selector({
         let card_id = card_id.clone();
         move || format!("mono-request-card-{card_id}")
     });
 
     card = card.child(
         div()
-            .px_4()
-            .py_3()
             .flex()
             .items_start()
+            .justify_between()
             .gap_3()
-            .child(
-                div()
-                    .size(px(32.))
-                    .flex_shrink_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.05))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(glyph, 16.).text_color(content(0.8))),
-            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(card_surface::lead_mark(
+                        icon(glyph, 17.).text_color(mark_color),
+                    ))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
+                                    .text_size(px(13.5))
+                                    .line_height(px(19.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
+                                    .text_color(content(0.96))
                                     .child(verb)
                                     .child(
                                         div()
@@ -1325,6 +1162,7 @@ fn mono_request(
                                             .role(Role::Button)
                                             .aria_label(open_label.clone())
                                             .cursor_pointer()
+                                            .min_w_0()
                                             .truncate()
                                             .hover(|s| s.underline())
                                             .child(to_name.clone())
@@ -1338,83 +1176,41 @@ fn mono_request(
                                             })),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(status_color)
-                                            .child(status_mark)
-                                            .child(status_label),
-                                    )
-                                    .child(
-                                        quiet_btn(
-                                            SharedString::from(format!(
-                                                "mono-req-toggle-{card_id}"
-                                            )),
-                                            if expanded { "Hide" } else { "Show" },
-                                        )
-                                        .debug_selector(|| "mono-request-toggle".into())
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if !this
-                                                    .mono_cards
-                                                    .expanded_request
-                                                    .remove(&toggle_id)
-                                                {
-                                                    this.mono_cards
-                                                        .expanded_request
-                                                        .insert(toggle_id.clone());
-                                                }
-                                                this.remeasure_mono_card(row_ix, cx);
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(secondary_ink())
-                            .child(subject),
+                            .when(!subject.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .line_height(px(18.))
+                                        .text_color(secondary_ink())
+                                        .child(subject),
+                                )
+                            }),
                     ),
-            ),
+            )
+            .child(status_badge),
     );
 
     if expanded {
-        let mut details = div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_3()
-            .bg(content(0.02))
-            .flex()
-            .flex_col()
-            .gap_2p5();
+        let mut details = card_surface::well_padded()
+            .id(SharedString::from(format!("mono-req-scroll-{card_id}")))
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .gap(px(10.));
         let has_reply = answer.is_some();
         if let Some(reply) = answer {
             details = details.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if status == "failed" {
                                 danger_ink()
                             } else {
-                                secondary_ink()
+                                quiet_ink()
                             })
                             .child(if status == "failed" {
                                 "Error".to_string()
@@ -1424,9 +1220,13 @@ fn mono_request(
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(content(0.9))
+                            .text_size(px(12.5))
+                            .line_height(px(18.5))
+                            .text_color(if status == "failed" {
+                                danger_ink()
+                            } else {
+                                content(0.9)
+                            })
                             .child(reply),
                     ),
             );
@@ -1435,31 +1235,59 @@ fn mono_request(
             details = details.child(
                 div()
                     .when(has_reply, |d| {
-                        d.pt_2().border_t_1().border_color(content(0.1))
+                        d.pt(px(9.)).border_t_1().border_color(content(0.07))
                     })
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(secondary_ink())
+                            .text_color(quiet_ink())
                             .child("Sent request"),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .text_color(content(0.84))
+                            .text_color(secondary_ink())
                             .child(body),
                     ),
             );
         }
-        if !open_id_footer.is_empty() {
-            details = details.child(
-                div().flex().justify_end().child(
-                    secondary_btn(
+        card = card.child(details);
+    }
+
+    card = card.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                card_surface::text_btn(
+                    SharedString::from(format!("mono-req-toggle-{card_id}")),
+                    if expanded {
+                        "Hide exchange"
+                    } else {
+                        "Show exchange"
+                    },
+                    expanded,
+                )
+                .aria_expanded(expanded)
+                .debug_selector(|| "mono-request-toggle".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.mono_cards.expanded_request.remove(&toggle_id) {
+                        this.mono_cards.expanded_request.insert(toggle_id.clone());
+                    }
+                    this.remeasure_mono_card(row_ix, cx);
+                })),
+            )
+            .when(!open_id_footer.is_empty(), |d| {
+                d.child(
+                    card_surface::tonal_btn(
                         SharedString::from(format!("mono-req-open-{card_id}")),
                         open_label,
                     )
@@ -1469,16 +1297,14 @@ fn mono_request(
                             "monoId": open_id_footer,
                         })));
                     })),
-                ),
-            );
-        }
-        card = card.child(details);
-    }
+                )
+            }),
+    );
 
     card.into_any_element()
 }
 
-/// Habit proposal card (`type: "habit"`), unified with Variation B v2 grammar.
+/// Habit proposal card (`type: "habit"`), unified with Soft Wash grammar.
 fn habit_card(
     value: &Value,
     row_ix: usize,
@@ -1513,12 +1339,22 @@ fn habit_card(
     let instructions_open =
         is_pending && has_distinct_instructions && ui.expanded_habit.contains(&card_id);
 
-    let (status_label, status_color) = if started {
-        ("Active", emerald_ink())
+    let tone = if started {
+        CardTone::Emerald
     } else if dismissed {
-        ("Not now", secondary_ink())
+        CardTone::Muted
     } else {
-        ("Habit", secondary_ink())
+        CardTone::Neutral
+    };
+
+    let status_badge: AnyElement = if started {
+        card_surface::status_quiet("Active", emerald_ink())
+            .child(icon("check", 12.).text_color(emerald_ink()))
+            .into_any_element()
+    } else if dismissed {
+        card_surface::status_quiet("Not now", quiet_ink()).into_any_element()
+    } else {
+        card_surface::status_quiet("Habit", quiet_ink()).into_any_element()
     };
 
     let card = value.clone();
@@ -1527,111 +1363,105 @@ fn habit_card(
     let dismiss_id = card_id.clone();
     let dismiss_name = title.clone();
     let start_id = card_id.clone();
-
-    let mut body = div().px_4().py_3p5().flex().flex_col().gap_2().child(
-        div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .child(
-                div()
-                    .size(px(32.))
-                    .flex_shrink_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.05))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("clock", 16.).text_color(content(0.8))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(14.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(status_color)
-                                    .child(status_label),
-                            ),
-                    )
-                    .when(!schedule_label.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(18.))
-                                .text_color(secondary_ink())
-                                .child(schedule_label),
-                        )
-                    }),
-            ),
-    );
-
     let summary = note.unwrap_or_else(|| instructions.clone());
-    if !summary.is_empty() {
-        body = body.child(
-            div()
-                .text_size(px(13.))
-                .line_height(px(19.))
-                .text_color(secondary_ink())
-                .child(summary),
-        );
-    }
 
-    let mut root = card_surface()
+    let mut root = card_plate(tone)
         .debug_selector({
             let card_id = card_id.clone();
             move || format!("mono-habit-card-{card_id}")
         })
-        .child(body);
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .child(card_surface::lead_mark(icon("clock", 17.).text_color(
+                            if started {
+                                emerald_ink()
+                            } else {
+                                content(0.68)
+                            },
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.5))
+                                        .line_height(px(19.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(0.96))
+                                        .child(title),
+                                )
+                                .when(!summary.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.))
+                                            .text_color(secondary_ink())
+                                            .child(summary),
+                                    )
+                                }),
+                        ),
+                )
+                .child(status_badge),
+        );
+
+    if !schedule_label.is_empty() {
+        root = root.child(
+            div()
+                .pl(px(34.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.))
+                .gap_y(px(4.))
+                .child(
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(secondary_ink())
+                        .child(schedule_label),
+                ),
+        );
+    }
 
     if instructions_open {
         root = root.child(
-            div()
+            card_surface::well_padded()
+                .id(SharedString::from(format!(
+                    "mono-habit-instr-scroll-{card_id}"
+                )))
                 .debug_selector(|| "mono-habit-instructions-drawer".into())
-                .border_t_1()
-                .border_color(content(0.12))
-                .px_4()
-                .py_3()
-                .bg(content(0.02))
-                .flex()
-                .flex_col()
-                .gap_1p5()
+                .max_h(px(220.))
+                .overflow_y_scroll()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(11.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(secondary_ink())
+                        .text_color(quiet_ink())
                         .child("Habit instructions"),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(content(0.84))
+                        .text_color(content(0.86))
                         .child(instructions),
                 ),
         );
@@ -1639,10 +1469,6 @@ fn habit_card(
 
     let footer = if started {
         div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1659,7 +1485,7 @@ fn habit_card(
                     .child("Scheduled"),
             )
             .child(
-                secondary_btn(
+                card_surface::tonal_btn(
                     SharedString::from(format!("mono-habit-open-{card_id}")),
                     "Open habit",
                 )
@@ -1667,25 +1493,23 @@ fn habit_card(
             )
     } else if dismissed {
         div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
             .text_size(px(12.))
-            .text_color(secondary_ink())
+            .text_color(quiet_ink())
             .child("Dismissed")
     } else {
         let mut left = div().flex().items_center().gap_1();
         if has_distinct_instructions {
             left = left.child(
-                quiet_btn(
+                card_surface::text_btn(
                     SharedString::from(format!("mono-habit-instr-{card_id}")),
                     if instructions_open {
                         "Hide"
                     } else {
                         "Instructions"
                     },
+                    instructions_open,
                 )
+                .aria_expanded(instructions_open)
                 .debug_selector(|| "mono-habit-instructions-toggle".into())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.mono_cards.expanded_habit.remove(&toggle_id) {
@@ -1696,9 +1520,10 @@ fn habit_card(
             );
         }
         left = left.child(
-            quiet_btn(
+            card_surface::text_btn(
                 SharedString::from(format!("mono-habit-edit-{card_id}")),
                 "Edit",
+                false,
             )
             .debug_selector(|| "mono-habit-card-edit".into())
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -1708,10 +1533,6 @@ fn habit_card(
             })),
         );
         div()
-            .border_t_1()
-            .border_color(content(0.12))
-            .px_4()
-            .py_2p5()
             .flex()
             .flex_wrap()
             .items_center()
@@ -1724,7 +1545,7 @@ fn habit_card(
                     .items_center()
                     .gap_2()
                     .child(
-                        secondary_btn(
+                        card_surface::tonal_btn(
                             SharedString::from(format!("mono-habit-dismiss-{card_id}")),
                             "Not now",
                         )
@@ -1739,7 +1560,7 @@ fn habit_card(
                         })),
                     )
                     .child(
-                        primary_btn(
+                        card_surface::primary_btn(
                             SharedString::from(format!("mono-habit-start-{card_id}")),
                             "Start habit",
                             true,
@@ -1775,13 +1596,17 @@ fn artifact(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) 
             .py_2()
             .pl_3()
             .pr(px(14.))
-            .child(icon(if html { "chart-square" } else { "file" }, 16.).text_color(content(0.55)))
+            .child(
+                icon(if html { "chart-square" } else { "file" }, 16.)
+                    .text_color(card_surface::quiet_ink()),
+            )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.))
-                    .text_color(content(1.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.96))
                     .child(title),
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone())))),
@@ -1798,20 +1623,17 @@ pub(crate) fn launch(
 ) -> AnyElement {
     let title = view.map_or("Agent session".to_string(), |v| v.title.clone());
     let (label, glyph, color) = match view.map(|v| v.state) {
-        Some("working") => ("Working", "loader-03", content(0.55)),
-        Some("input") => ("Needs input", "clock", rgb(0xfbbf24).into()),
-        Some("draft") => ("Draft", "circle-dashed-hi", content(0.45)),
+        Some("working") => ("Working", "loader-03", working_ink()),
+        Some("input") => ("Needs input", "clock", amber_ink()),
+        Some("draft") => ("Draft", "circle-dashed-hi", quiet_ink()),
         Some("failed") => ("Failed", "alert-circle", danger_ink()),
-        Some("stopped") => ("Stopped", "circle-x", content(0.45)),
-        Some("unavailable") => ("Unavailable", "chatting", content(0.45)),
-        Some(_) => ("Done", "check-circle", {
-            let mut c = emerald_ink();
-            c.a = 0.9;
-            c
-        }),
-        None => ("", "chatting", content(0.45)),
+        Some("stopped") => ("Stopped", "circle-x", quiet_ink()),
+        Some("unavailable") => ("Unavailable", "chatting", quiet_ink()),
+        Some(_) => ("Done", "check-circle", emerald_ink()),
+        None => ("", "chatting", quiet_ink()),
     };
-    let mark = if glyph == "loader-03" {
+    let still = cx.reduce_motion();
+    let mark = if glyph == "loader-03" && !still {
         crate::pulse::looping(
             gpui::SharedString::from(format!("launch-loader-{id}")),
             std::time::Duration::from_secs(1),
@@ -1844,16 +1666,17 @@ pub(crate) fn launch(
                     format!("Open session {title}, {}", label.to_lowercase())
                 })
                 .debug_selector(move || format!("mono-launch-card-{id}"))
-                .py(px(6.))
+                .h(px(40.))
                 .pl_3()
-                .pr(px(6.))
+                .pr(px(7.))
                 .child(mark)
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.))
-                        .text_color(content(1.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(0.96))
                         .child(title),
                 )
                 .when(view.is_some(), |d| {
@@ -1865,15 +1688,14 @@ pub(crate) fn launch(
                             .min_w_0()
                             .items_center()
                             .gap_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(content(0.1))
-                            .bg(content(0.05))
-                            .px_2()
-                            .py(px(2.))
-                            .text_size(px(12.))
-                            .text_color(content(0.68))
-                            .child(provider_icon(&harness, 14.))
+                            .rounded_full()
+                            .bg(content(if is_light() { 0.06 } else { 0.07 }))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(secondary_ink())
+                            .child(provider_icon(&harness, 13.))
                             .child(div().min_w_0().truncate().child(project)),
                     )
                 })
@@ -1920,6 +1742,10 @@ pub(crate) fn render(
         }
         _ => {}
     }
+    let fallback_id = value["id"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("card-{row_ix}"));
     let title = value["title"]
         .as_str()
         .or_else(|| value["name"].as_str())
@@ -1933,68 +1759,120 @@ pub(crate) fn render(
         "pr" => "git-pull-request",
         _ => "file",
     };
-    card_surface()
+    let pr_state = value["state"].as_str().unwrap_or("GitHub");
+    let pr_draft = value["isDraft"].as_bool().unwrap_or(false);
+    let tone = if kind == "pr" {
+        match pr_state.to_ascii_uppercase().as_str() {
+            "MERGED" | "OPEN" if !pr_draft => CardTone::Emerald,
+            "CLOSED" => CardTone::Danger,
+            _ => CardTone::Neutral,
+        }
+    } else {
+        CardTone::Neutral
+    };
+    let mark_color = match tone {
+        CardTone::Emerald => emerald_ink(),
+        CardTone::Danger => danger_ink(),
+        _ => content(0.68),
+    };
+    let pr_status_label = if pr_draft { "Draft" } else { pr_state };
+    let pr_status_color = match tone {
+        CardTone::Emerald => emerald_ink(),
+        CardTone::Danger => danger_ink(),
+        _ => quiet_ink(),
+    };
+    let additions = value["additions"].as_u64();
+    let deletions = value["deletions"].as_u64();
+
+    card_plate(tone)
         .child(
             div()
-                .px_4()
-                .py_3p5()
                 .flex()
-                .flex_col()
-                .gap_2()
+                .items_start()
+                .justify_between()
+                .gap_3()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(content(1.))
-                        .child(icon(glyph, 16.).text_color(content(0.75)))
-                        .child(title),
-                )
-                .when_some(
-                    value["note"].as_str().or_else(|| value["summary"].as_str()),
-                    |d, n| {
-                        d.child(
+                        .items_start()
+                        .gap(px(10.))
+                        .child(card_surface::lead_mark(
+                            icon(glyph, 17.).text_color(mark_color),
+                        ))
+                        .child(
                             div()
-                                .text_size(px(12.))
-                                .text_color(secondary_ink())
-                                .child(n.to_string()),
-                        )
-                    },
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(13.5))
+                                        .line_height(px(19.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(0.96))
+                                        .child(title),
+                                )
+                                .when_some(
+                                    value["note"].as_str().or_else(|| value["summary"].as_str()),
+                                    |d, n| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .line_height(px(18.))
+                                                .text_color(secondary_ink())
+                                                .child(n.to_string()),
+                                        )
+                                    },
+                                ),
+                        ),
                 )
                 .when(kind == "pr", |d| {
-                    let repo = value["repo"].as_str().unwrap_or_default();
-                    let num = &value["number"];
-                    let state = value["state"].as_str().unwrap_or("GitHub");
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(chip(format!("{repo} #{num}"), true))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(secondary_ink())
-                                    .child(state.to_string()),
-                            ),
-                    )
+                    d.child(card_surface::status_quiet(
+                        pr_status_label.to_string(),
+                        pr_status_color,
+                    ))
                 }),
         )
+        .when(kind == "pr", |d| {
+            let repo = value["repo"].as_str().unwrap_or_default();
+            let num = &value["number"];
+            d.child(
+                div()
+                    .pl(px(34.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(card_surface::meta_chip(format!("{repo} #{num}"), true))
+                    .when_some(additions.zip(deletions), |d, (add, del)| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(div().text_color(emerald_ink()).child(format!("+{add}")))
+                                .child(div().text_color(danger_ink()).child(format!("-{del}"))),
+                        )
+                    }),
+            )
+        })
         .child(
-            div()
-                .border_t_1()
-                .border_color(content(0.12))
-                .px_4()
-                .py_2p5()
-                .flex()
-                .justify_end()
-                .child(
-                    secondary_btn("mono-card-open", "Open").on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone()))),
-                    ),
-                ),
+            div().flex().justify_end().child(
+                card_surface::tonal_btn(
+                    SharedString::from(format!("mono-card-open-{fallback_id}")),
+                    "Open",
+                )
+                .debug_selector(|| "mono-card-open".into())
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone())))),
+            ),
         )
         .into_any_element()
 }
