@@ -1836,7 +1836,7 @@ impl Shell {
                 std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                 paths.push(path);
             }
-            monocode_core::composer::validate_attachments(&paths)?;
+            monocode_core::composer::validate_uploads(&paths)?;
             Ok(paths)
         })
     }

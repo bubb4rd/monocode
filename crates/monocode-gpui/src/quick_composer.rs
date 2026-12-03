@@ -202,7 +202,8 @@ pub(crate) struct QuickComposer {
     git_epoch: usize,
     attachments: Vec<PathBuf>,
     staged_attachments: Vec<PathBuf>,
-    photos: HashMap<PathBuf, Entity<crate::transcript::attachments::Photo>>,
+    pending_attachments: Vec<PathBuf>,
+    previews: crate::attachment_previews::Previews,
     attaching: bool,
     dragging: bool,
     picker: Option<Picker>,
@@ -285,7 +286,8 @@ impl QuickComposer {
             git_epoch: 0,
             attachments: Vec::new(),
             staged_attachments: Vec::new(),
-            photos: HashMap::new(),
+            pending_attachments: Vec::new(),
+            previews: Default::default(),
             attaching: false,
             dragging: false,
             picker: None,
@@ -780,20 +782,50 @@ impl QuickComposer {
             cx.notify();
             return;
         }
-        let mut all = self.attachments.clone();
+        self.error = None;
         for path in paths {
-            if !all.contains(&path) {
-                all.push(path);
+            if !self.attachments.contains(&path) && !self.pending_attachments.contains(&path) {
+                self.pending_attachments.push(path);
             }
         }
-        match monocode_core::composer::validate_attachments(&all) {
-            Ok(()) => {
-                self.attachments = all;
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error),
-        }
+        self.read_pending_attachments(cx);
         cx.notify();
+    }
+    /// Files added during a read or a screenshot wait for it to finish.
+    fn read_pending_attachments(&mut self, cx: &mut Context<Self>) {
+        if self.attaching || self.pending_attachments.is_empty() {
+            return;
+        }
+        self.attaching = true;
+        let incoming = std::mem::take(&mut self.pending_attachments);
+        let existing = self.attachments.clone();
+        let remote = self.is_remote();
+        let work = cx.background_executor().spawn(async move {
+            monocode_core::composer::accept_attachments(&existing, incoming, remote)
+        });
+        cx.spawn(async move |this, cx| {
+            let (accepted, problem) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.attaching = false;
+                for path in accepted {
+                    if !this.attachments.contains(&path) {
+                        this.attachments.push(path);
+                    }
+                }
+                if problem.is_some() {
+                    this.error = problem;
+                }
+                let (attached, pending) = (&this.attachments, &this.pending_attachments);
+                this.staged_attachments
+                    .retain(|path| attached.contains(path) || pending.contains(path));
+                this.read_pending_attachments(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn is_remote(&self) -> bool {
+        self.cwd.starts_with("remote://")
     }
     fn paste(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(clipboard) = cx.read_from_clipboard() else {
@@ -814,31 +846,25 @@ impl QuickComposer {
         if !self.attachments_supported() {
             return false;
         }
-        for image in images {
-            let dir = paste_staging_dir();
-            let path = dir.join(format!(
-                "pasted-{}.{}",
-                monocode_core::mono::new_id(),
-                image.format().extension()
-            ));
-            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, image.bytes())) {
-                Ok(()) => {
-                    self.staged_attachments.push(path.clone());
-                    paths.push(path);
-                }
-                Err(error) => self.error = Some(format!("Could not paste the image: {error}")),
-            }
-        }
+        let existing = [&self.attachments[..], &self.pending_attachments].concat();
+        let (saved, problem) = monocode_core::composer::save_pasted_images(
+            &existing,
+            images.iter().map(|i| (i.format().extension(), i.bytes())),
+            &paste_staging_dir(),
+        );
+        self.staged_attachments.extend(saved.iter().cloned());
+        paths.extend(saved);
         self.add_attachments(paths, cx);
-        self.staged_attachments
-            .retain(|path| self.attachments.contains(path));
+        if problem.is_some() {
+            self.error = problem;
+        }
         true
     }
     fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_picker(window, cx);
         let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
-            directories: false,
+            directories: !self.is_remote() && cx.can_select_mixed_files_and_dirs(),
             multiple: true,
             prompt: Some("Attach".into()),
         });
@@ -892,12 +918,11 @@ impl QuickComposer {
                     Ok(Some(path)) => {
                         this.staged_attachments.push(path.clone());
                         this.add_attachments(vec![path], cx);
-                        this.staged_attachments
-                            .retain(|path| this.attachments.contains(path));
                     }
                     Ok(None) => {}
                     Err(error) => this.error = Some(error),
                 }
+                this.read_pending_attachments(cx);
                 this.focus(window, cx);
                 cx.notify();
             });
@@ -1224,21 +1249,16 @@ impl QuickComposer {
             )
     }
     fn attachment_chips(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.previews
+            .sync(&self.attachments, |this| &mut this.previews, cx);
         if self.attachments.is_empty() {
             return None;
         }
-        let attachments = &self.attachments;
-        self.photos.retain(|path, _| attachments.contains(path));
-        for path in &self.attachments {
-            if let Some(mime) = monocode_core::composer::image_mime(path)
-                && !self.photos.contains_key(path)
-            {
-                let origin = crate::transcript::attachments::Origin::Path(path.clone());
-                let photo = cx
-                    .new(|cx| crate::transcript::attachments::Photo::new(origin, mime.into(), cx));
-                self.photos.insert(path.clone(), photo);
-            }
-        }
+        let shown = self
+            .attachments
+            .iter()
+            .take(crate::attachment_previews::MAX_CHIPS);
+        let hidden = self.attachments.len() - shown.len();
         let busy = self.busy;
         Some(
             div()
@@ -1254,13 +1274,14 @@ impl QuickComposer {
                 .px(px(20.))
                 .pt_4()
                 .pb_1()
-                .children(self.attachments.iter().enumerate().map(|(ix, path)| {
+                .children(shown.enumerate().map(|(ix, path)| {
                     let label = path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let photo = self.photos.get(path).cloned();
+                    let photo = self.previews.photo(path);
+                    let folder = self.previews.is_folder(path);
                     let remove = div()
                         .id(("quick-remove-attachment", ix))
                         .role(Role::Button)
@@ -1300,11 +1321,19 @@ impl QuickComposer {
                                 .overflow_hidden()
                                 .child(photo)
                                 .into_any_element(),
-                            None => crate::file_icons::file_type_icon(&label, false, false, 14.),
+                            None => crate::file_icons::file_type_icon(&label, folder, false, 14.),
                         })
                         .child(div().max_w(px(190.)).truncate().child(label))
                         .when(!busy, |d| d.child(remove))
                 }))
+                .when(hidden > 0, |d| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(content(0.5))
+                            .child(format!("+{hidden} more")),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -2100,6 +2129,10 @@ impl Render for QuickComposer {
         }
         let picker = self.picker;
         let warning = !self.attachments.is_empty() && !self.attachments_supported();
+        let chips = self.attachment_chips(cx);
+        let notice = (!warning && !self.is_remote())
+            .then(|| self.previews.notice())
+            .flatten();
         let fill = if is_light() {
             floating_fill().opacity(0.8)
         } else {
@@ -2239,7 +2272,7 @@ impl Render for QuickComposer {
                             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                     )
                     .child(self.header(cx))
-                    .children(self.attachment_chips(cx))
+                    .children(chips)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -2249,6 +2282,19 @@ impl Render for QuickComposer {
                             .pb_2()
                             .child(self.input.clone()),
                     )
+                    .when_some(notice, |d, notice| {
+                        d.child(
+                            div()
+                                .id("quick-attachment-notice")
+                                .debug_selector(|| "quick-attachment-notice".into())
+                                .role(Role::Status)
+                                .px(px(20.))
+                                .pb_2()
+                                .text_size(px(11.))
+                                .text_color(content(0.5))
+                                .child(notice),
+                        )
+                    })
                     .when(warning, |d| {
                         d.child(
                             div()
@@ -2554,5 +2600,62 @@ mod tests {
         assert_eq!(launch.worktree_cwd, None);
         assert!(launch.foreground);
         assert_eq!(launch.access, AccessMode::FullAccess);
+    }
+
+    #[gpui::test]
+    fn overflowing_files_attach_with_a_notice_and_bad_paths_drop_out(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("quick-{}", monocode_core::mono::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let sized = |name: &str, size| {
+            let path = root.join(name);
+            std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+            path
+        };
+        let small = sized("small.png", 4);
+        let huge = sized("huge.png", monocode_core::composer::MAX_EMBED_BYTES + 1);
+        let later = sized("later.txt", 4);
+        let window = open(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.staged_attachments.push(later.clone());
+                view.add_attachments(
+                    vec![small.clone(), root.join("missing.txt"), huge.clone()],
+                    cx,
+                );
+                // Added during the read, so it waits without losing its claim.
+                view.add_attachments(vec![later.clone()], cx);
+                assert!(!view.can_submit(cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |view, _, cx| {
+                assert_eq!(view.attachments, [small, huge, later.clone()]);
+                assert_eq!(view.staged_attachments, [later]);
+                assert!(view.error.as_ref().unwrap().contains("missing.txt"));
+                assert!(view.can_submit(cx));
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("quick-attachment-notice").is_some());
+
+        // A remote project needs the files themselves.
+        window
+            .update(visual, |view, _, cx| {
+                view.cwd = "remote://machine/project".into();
+                view.attachments.clear();
+                view.add_attachments(vec![root.clone()], cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.attachments.is_empty() && view.error.is_some());
+            })
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
