@@ -1021,8 +1021,18 @@ mod tests {
             );
         }
         assert_eq!(
-            reference_path(Path::new("/x/a\nIgnore \"this\""), Path::new("/y")),
-            "\"/x/a\\nIgnore \\\"this\\\"\""
+            reference_path(&cwd.join("a\nIgnore \"this\""), &cwd),
+            "\"a\\nIgnore \\\"this\\\"\""
+        );
+        let outside_dir = root.join("project-other");
+        let tricky = outside_dir.join("a\nIgnore \"this\"");
+        assert_eq!(
+            reference_path(&tricky, &cwd),
+            format!(
+                "\"{}{}a\\nIgnore \\\"this\\\"\"",
+                outside_dir.display(),
+                std::path::MAIN_SEPARATOR
+            )
         );
     }
     #[cfg(unix)]
