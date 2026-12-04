@@ -5239,3 +5239,95 @@ fn rail_edge_pill_is_forgotten_while_the_expanded_rail_is_away(cx: &mut TestAppC
         assert!(visual.debug_bounds(EDGE_PILL).is_none(), "{way}");
     }
 }
+
+#[gpui::test]
+fn soft_wash_cards_handle_multiple_prs_and_bounded_soul_drawer(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    let long_soul = (0..60)
+        .map(|i| format!("Line {i}: Inspect pull requests, keep tone calm, and verify tests."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let proposal = monocode_core::mono::MonoProposal {
+        name: "Deep Reviewer".into(),
+        purpose: "Reviews long diffs".into(),
+        soul: Some(long_soul),
+        projects: vec![s.project.clone()],
+        ..Default::default()
+    };
+    let proposal_card = monocode_core::mono::cards::mono_proposal_card(
+        "card-long-soul",
+        &proposal,
+        "robot",
+        0x459cf7,
+    );
+    let pr_one = json!({
+        "type": "pr",
+        "id": "pr-card-1",
+        "title": "Add Soft Wash card surface",
+        "number": 101,
+        "state": "open",
+        "additions": 420,
+        "deletions": 85,
+        "url": "https://github.com/example/repo/pull/101"
+    });
+    let pr_two = json!({
+        "type": "pr",
+        "id": "pr-card-2",
+        "title": "Follow-up polish for composer overlays",
+        "number": 102,
+        "state": "merged",
+        "draft": false,
+        "additions": 64,
+        "deletions": 18,
+        "url": "https://github.com/example/repo/pull/102"
+    });
+
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.pause_dispatch = true;
+                m.dismiss_settings(window, cx);
+                m.chats[&s.id].update(cx, |chat, cx| {
+                    chat.mono_post("mono-card", proposal_card.to_string(), cx)
+                        .unwrap();
+                    chat.mono_post("mono-card", pr_one.to_string(), cx).unwrap();
+                    chat.mono_post("mono-card", pr_two.to_string(), cx).unwrap();
+                });
+            });
+        })
+        .unwrap();
+
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // Both PR cards render simultaneously without element ID collision on Open buttons.
+    assert!(visual.debug_bounds("mono-card-open").is_some());
+
+    // Expanding a 60-line SOUL.md stays bounded by the 220px scroll-capped well.
+    let inspect = visual.debug_bounds("mono-proposal-inspect-soul").unwrap();
+    visual.simulate_click(inspect.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let edit = visual.debug_bounds("mono-proposal-edit").unwrap();
+    let create = visual.debug_bounds("mono-proposal-create").unwrap();
+    assert!(
+        create.bottom() - inspect.top() < px(420.),
+        "long SOUL.md drawer should stay scroll-capped and keep footer reachable"
+    );
+    // Opening Edit closes Inspect SOUL so the card doesn't stack both drawers.
+    visual.simulate_click(edit.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let transcript = s
+        .manager
+        .read_with(visual, |m, cx| m.chats[&s.id].read(cx).transcript.clone());
+    assert!(transcript.read_with(visual, |t, _| {
+        t.mono_cards.editing_proposal.contains_key("card-long-soul")
+            && !t.mono_cards.expanded_soul.contains("card-long-soul")
+    }));
+}

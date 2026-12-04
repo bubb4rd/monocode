@@ -12,6 +12,7 @@ mod assets;
 mod attachment_previews;
 mod automations;
 mod background_cropper;
+mod card_surface;
 mod changes;
 mod composer_completion;
 mod composer_motion;

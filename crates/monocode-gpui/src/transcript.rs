@@ -785,6 +785,7 @@ pub(crate) struct TranscriptView {
     introduced_prompt: Option<usize>,
     show_jump: bool,
     commit_files: git_turns::CommitFiles,
+    expanded_git_cards: HashSet<usize>,
     copied_commit: Option<(String, Instant)>,
     /// The conversation's git action pill holds the column's left end, so the
     /// jump button moves from the center to the right end.
@@ -2588,6 +2589,7 @@ impl TranscriptView {
             introduced_prompt: None,
             show_jump: false,
             commit_files: HashMap::new(),
+            expanded_git_cards: HashSet::new(),
             copied_commit: None,
             jump_beside_pill: false,
             jump_anchor: Default::default(),
