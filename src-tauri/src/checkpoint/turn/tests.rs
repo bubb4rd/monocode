@@ -749,6 +749,7 @@ fn index_paths(repo: &Path, index: &Path) -> Vec<String> {
         .collect()
 }
 
+#[cfg(unix)]
 fn set_past_mtime(path: &Path) {
     let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 60 * 60);
     std::fs::File::options()
