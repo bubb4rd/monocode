@@ -52,6 +52,10 @@ pub(super) struct State {
     running: Option<(String, Option<String>)>,
 }
 
+/// A turn can run for hours; only this long without a frame from the agent
+/// (and with nothing waiting on the person) retires it.
+const PROMPT_IDLE: Duration = Duration::from_secs(30 * 60);
+
 pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), String> {
     let settings = &request.settings;
     match request.kind {
@@ -165,8 +169,13 @@ impl Protocol {
         (!self.acp.session.is_empty()).then_some(self.acp.session.as_str())
     }
 
-    /// ACP deadlines apply to individual requests, never to a quiet stream.
+    /// ACP deadlines apply to individual requests. A prompt's deadline is an
+    /// idle limit instead: it moves with every frame and while an approval or
+    /// question waits on the person.
     pub(super) fn acp_tick(&mut self, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
+        if !(self.approvals.is_empty() && self.questions.is_empty()) {
+            self.acp_extend_prompt();
+        }
         if self
             .acp
             .deadline
@@ -192,6 +201,13 @@ impl Protocol {
             return Ok(events);
         }
         Ok(std::mem::take(&mut self.acp.notices))
+    }
+
+    /// Probes keep their short budget.
+    fn acp_extend_prompt(&mut self) {
+        if !self.probe && self.acp.stage == Stage::Prompt && self.acp.deadline.is_some() {
+            self.acp.deadline = Some(Instant::now() + PROMPT_IDLE);
+        }
     }
 
     pub(super) fn acp_active_session(&self) -> Option<&str> {
@@ -239,7 +255,7 @@ impl Protocol {
                 (_, Stage::New | Stage::Load | Stage::Resume) => Some(45),
                 (Kind::Grok | Kind::Fx | Kind::Antigravity, Stage::Configure) => Some(15),
                 (Kind::Hermes | Kind::Devin, Stage::Configure) => Some(20),
-                (_, Stage::Prompt) => Some(30 * 60),
+                (_, Stage::Prompt) => Some(PROMPT_IDLE.as_secs()),
                 (Kind::Devin, Stage::ThoughtProbe) => Some(5),
                 (Kind::Devin, Stage::DeleteProbe) => Some(30),
                 _ => None,
@@ -709,6 +725,7 @@ impl Protocol {
         stdin: &mut impl Write,
     ) -> Result<Vec<Event>, String> {
         let mut events = Vec::new();
+        self.acp_extend_prompt();
         if self.acp.prompt.is_some_and(|id| is_response(&v, id)) {
             self.acp.prompt = None;
         }
@@ -1693,6 +1710,33 @@ mod tests {
             }
             assert!(p.done);
         }
+    }
+    #[test]
+    fn a_long_prompt_only_times_out_once_the_agent_goes_quiet() {
+        let mut p = protocol(Kind::Devin);
+        p.acp.session = "s".into();
+        let mut out = Vec::new();
+        p.acp_send(Stage::Prompt, "session/prompt", json!({}), &mut out)
+            .unwrap();
+        p.acp.deadline = Some(Instant::now());
+        p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Still working"}}}}),&mut out).unwrap();
+        assert!(p
+            .acp
+            .deadline
+            .is_some_and(|deadline| deadline > Instant::now() + PROMPT_IDLE / 2));
+        p.acp_tick(&mut out).unwrap();
+
+        p.acp.deadline = Some(Instant::now());
+        p.approvals
+            .insert("1".into(), (json!(1), "acp".into(), json!({})));
+        p.acp_tick(&mut out).unwrap();
+        p.approvals.clear();
+
+        p.acp.deadline = Some(Instant::now());
+        assert_eq!(
+            p.acp_tick(&mut out).unwrap_err(),
+            "Devin: session/prompt timed out"
+        );
     }
     #[test]
     fn hermes_sends_only_an_advertised_reasoning_effort() {
