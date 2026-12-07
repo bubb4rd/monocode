@@ -268,6 +268,7 @@ impl Monos {
                 attachments: Vec::new(),
                 peer_request_id,
                 peer_depth,
+                source_card_id: None,
             });
             self.save(cx);
             self.configure_chat(id, cx);

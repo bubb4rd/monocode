@@ -4395,6 +4395,196 @@ fn choices_custom_reply_and_mono_proposal_name_taken_hint_render(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn multiple_choices_cards_answer_independently(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let card_one = json!({
+        "type": "choices",
+        "id": "card-kenning",
+        "question": "Kenning: what should we do with the uncommitted worktree?",
+        "options": [
+            {"label": "Commit prototype changes locally", "recommended": true},
+            {"label": "Review scorecard & diff first"},
+            {"label": "Discard ui-a11y-prototype worktree"}
+        ]
+    });
+    let card_two = json!({
+        "type": "choices",
+        "id": "card-monocode",
+        "question": "MonoCode: how do you want to handle the two local branches?",
+        "options": [
+            {"label": "Hand off port/upstream-fixes to MonoShip", "recommended": true},
+            {"label": "Hand off both branches to MonoShip"},
+            {"label": "Leave local for review"}
+        ]
+    });
+
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.pause_dispatch = true;
+                m.dismiss_settings(window, cx);
+                m.chats[&s.id].update(cx, |chat, cx| {
+                    chat.mono_post("mono-card", card_one.to_string(), cx)
+                        .unwrap();
+                    chat.mono_post("mono-card", card_two.to_string(), cx)
+                        .unwrap();
+                });
+            });
+        })
+        .unwrap();
+
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(
+        visual
+            .debug_bounds("mono-choices-open-card-kenning")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("mono-choices-open-card-monocode")
+            .is_some()
+    );
+
+    // Clicking an option on the first card must answer only the first card.
+    let first_opt = visual
+        .debug_bounds("mono-choice-option-card-kenning-0")
+        .unwrap();
+    visual.simulate_click(first_opt.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(
+        visual
+            .debug_bounds("mono-choices-answered-card-kenning")
+            .is_some(),
+        "first card should settle as Answered after clicking its option"
+    );
+    assert!(
+        visual
+            .debug_bounds("mono-choices-open-card-monocode")
+            .is_some(),
+        "second card must remain open while first card's reply is queued"
+    );
+    assert!(
+        visual
+            .debug_bounds("mono-choices-answered-card-monocode")
+            .is_none(),
+        "second card must not be marked Answered by clicking the first card"
+    );
+    assert!(
+        visual.debug_bounds("mono-choices-custom-reply").is_none(),
+        "second card must not render a Replied footer from the first card's choice"
+    );
+
+    let first_msg = s.manager.read_with(visual, |m, _| {
+        let mono = m.roster.get(&s.id).unwrap();
+        assert_eq!(
+            mono.card_outcomes.get("card-kenning"),
+            Some(&monocode_core::mono::CardOutcome::Answered {
+                answer: "Commit prototype changes locally".into(),
+                message: Some(
+                    "Kenning: what should we do with the uncommitted worktree?\nCommit prototype changes locally"
+                        .into()
+                ),
+            })
+        );
+        assert!(!mono.card_outcomes.contains_key("card-monocode"));
+        let msg = mono.outbox.last().unwrap();
+        assert_eq!(msg.source_card_id.as_deref(), Some("card-kenning"));
+        assert_eq!(
+            msg.text,
+            "Kenning: what should we do with the uncommitted worktree?\nCommit prototype changes locally"
+        );
+        msg.text.clone()
+    });
+
+    // Once the first reply lands as a persisted user row, the second card must still stay open.
+    s.manager.update(visual, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().outbox.clear();
+        m.configure_chat(&s.id, cx);
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.mono_post("user", first_msg, cx).unwrap();
+        });
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(
+        visual
+            .debug_bounds("mono-choices-answered-card-kenning")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("mono-choices-open-card-monocode")
+            .is_some(),
+        "second card must stay open even after the first card's user reply is in the transcript"
+    );
+    assert!(
+        visual.debug_bounds("mono-choices-custom-reply").is_none(),
+        "second card must not treat the first card's dispatched reply as its own custom reply"
+    );
+
+    // Now answer the second card independently.
+    let second_opt = visual
+        .debug_bounds("mono-choice-option-card-monocode-0")
+        .unwrap();
+    visual.simulate_click(second_opt.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(
+        visual
+            .debug_bounds("mono-choices-answered-card-kenning")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("mono-choices-answered-card-monocode")
+            .is_some(),
+        "second card should settle as Answered once its own option is clicked"
+    );
+    assert!(
+        visual.debug_bounds("mono-choices-custom-reply").is_none(),
+        "both cards matched their own chosen options rather than falling back to Replied"
+    );
+    s.manager.read_with(visual, |m, cx| {
+        let mono = m.roster.get(&s.id).unwrap();
+        assert_eq!(
+            mono.card_outcomes.get("card-monocode"),
+            Some(&monocode_core::mono::CardOutcome::Answered {
+                answer: "Hand off port/upstream-fixes to MonoShip".into(),
+                message: Some(
+                    "MonoCode: how do you want to handle the two local branches?\nHand off port/upstream-fixes to MonoShip"
+                        .into()
+                ),
+            })
+        );
+        let msg = mono.outbox.last().unwrap();
+        assert_eq!(msg.source_card_id.as_deref(), Some("card-monocode"));
+        assert_eq!(
+            msg.text,
+            "MonoCode: how do you want to handle the two local branches?\nHand off port/upstream-fixes to MonoShip"
+        );
+        let cards: Vec<Value> = m.chats[&s.id]
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .filter(|r| r.role == "mono-card")
+            .map(|r| serde_json::from_str(&r.text).unwrap())
+            .collect();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0]["chosen"], "Commit prototype changes locally");
+        assert_eq!(cards[1]["chosen"], "Hand off port/upstream-fixes to MonoShip");
+    });
+}
+
+#[gpui::test]
 fn mono_proposal_renders_projects_with_logo_and_synced_appearance(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
