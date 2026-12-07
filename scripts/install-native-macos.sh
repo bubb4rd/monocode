@@ -118,8 +118,25 @@ if [ -z "$version" ]; then
   exit 1
 fi
 
+if [ -z "${MONOCODE_NATIVE_VERSION:-}" ]; then
+  derived_version="$version"
+  if [[ "$version" != *-* ]]; then
+    if fork_desc="$(git -C "$build_root" describe --tags --long --match "fork-v${version}-*" HEAD 2>/dev/null)"; then
+      fork_tail="${fork_desc#fork-v${version}-}"
+      if [[ "$fork_tail" =~ ^([0-9]+)-([0-9]+)-g[0-9a-fA-F]+$ ]]; then
+        fork_num="${BASH_REMATCH[1]}"
+        fork_dist="${BASH_REMATCH[2]}"
+        if [ "$fork_dist" = "0" ]; then
+          derived_version="${version}-fork.${fork_num}"
+        else
+          derived_version="${version}-fork.${fork_num}.dev"
+        fi
+      fi
+    fi
+  fi
+  export MONOCODE_NATIVE_VERSION="$derived_version"
+fi
 export CARGO_BUILD_JOBS="$jobs"
-export MONOCODE_NATIVE_VERSION="${MONOCODE_NATIVE_VERSION:-$version}"
 export MONOCODE_NATIVE_GIT_SHA="$git_sha"
 export MONOCODE_NATIVE_GIT_SHORT_SHA="$git_short_sha"
 export MONOCODE_NATIVE_REPO_ROOT="$repo_root"

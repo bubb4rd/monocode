@@ -766,29 +766,55 @@ pub(crate) fn action(entity: &Entity<Updater>, cx: &App) -> Action {
         Phase::Idle | Phase::Current => Action::Check,
     }
 }
-pub(crate) fn source_badge(entity: &Entity<Updater>, cx: &App) -> Option<String> {
-    let state = entity.read(cx);
-    match &state.backend {
+fn is_fork_build() -> bool {
+    channel() == app_update::FORK_CHANNEL || version().contains("-fork.")
+}
+fn source_badge_for(
+    backend: &Backend,
+    is_homebrew: bool,
+    is_fork: bool,
+    is_debug: bool,
+) -> Option<String> {
+    match backend {
         Backend::LocalGit(_) => Some("Local checkout".into()),
-        Backend::Feed(_) => state
-            .installation
-            .as_ref()
-            .is_some_and(Installation::is_homebrew_cask)
-            .then(|| "Homebrew".into()),
+        Backend::Feed(cfg) => {
+            let fork = is_fork || cfg.channel == app_update::FORK_CHANNEL;
+            match (fork, is_homebrew) {
+                (true, true) => Some("Fork · Homebrew".into()),
+                (true, false) => Some("Fork".into()),
+                (false, true) => Some("Homebrew".into()),
+                (false, false) => None,
+            }
+        }
         Backend::Disabled => {
-            if state
-                .installation
-                .as_ref()
-                .is_some_and(Installation::is_homebrew_cask)
-            {
-                Some("Homebrew".into())
-            } else if cfg!(debug_assertions) {
+            if is_homebrew {
+                Some(if is_fork {
+                    "Fork · Homebrew".into()
+                } else {
+                    "Homebrew".into()
+                })
+            } else if is_debug {
                 Some("Dev build".into())
+            } else if is_fork {
+                Some("Fork".into())
             } else {
                 None
             }
         }
     }
+}
+pub(crate) fn source_badge(entity: &Entity<Updater>, cx: &App) -> Option<String> {
+    let state = entity.read(cx);
+    let is_homebrew = state
+        .installation
+        .as_ref()
+        .is_some_and(Installation::is_homebrew_cask);
+    source_badge_for(
+        &state.backend,
+        is_homebrew,
+        is_fork_build(),
+        cfg!(debug_assertions),
+    )
 }
 /// A line for Settings' About description: always accurate for the current phase.
 pub(crate) fn status_info(entity: &Entity<Updater>, cx: &App) -> StatusInfo {
@@ -1443,6 +1469,80 @@ mod tests {
                 text: "Network unreachable".into(),
                 is_error: true,
             }
+        );
+    }
+
+    #[test]
+    fn source_badge_surfaces_fork_channel_and_install_modes() {
+        const TEST_KEY: &str =
+            include_str!("../../../monocode-core/src/app_update/fixtures/public-key.txt");
+        let fork_feed = Backend::Feed(
+            Config::with_channel(
+                "https://example.com/latest.json",
+                TEST_KEY,
+                "0.16.0-fork.7",
+                app_update::FORK_CHANNEL,
+            )
+            .unwrap(),
+        );
+        let preview_feed = Backend::Feed(
+            Config::with_channel(
+                "https://example.com/latest.json",
+                TEST_KEY,
+                "0.16.0",
+                app_update::CHANNEL,
+            )
+            .unwrap(),
+        );
+        assert!(
+            Config::with_channel(
+                "https://example.com/latest.json",
+                TEST_KEY,
+                "0.16.0-fork.6.dev",
+                app_update::FORK_CHANNEL,
+            )
+            .is_ok()
+        );
+        let local_git = Backend::LocalGit(LocalGitConfig {
+            repo_root: PathBuf::from("/tmp/repo"),
+            remote: "origin".into(),
+            branch: "main".into(),
+            built_sha: "0123456789abcdef".into(),
+            built_short_sha: "01234567".into(),
+        });
+
+        assert_eq!(
+            source_badge_for(&fork_feed, false, false, false).as_deref(),
+            Some("Fork")
+        );
+        assert_eq!(
+            source_badge_for(&fork_feed, true, false, false).as_deref(),
+            Some("Fork · Homebrew")
+        );
+        assert_eq!(source_badge_for(&preview_feed, false, false, false), None);
+        assert_eq!(
+            source_badge_for(&preview_feed, true, false, false).as_deref(),
+            Some("Homebrew")
+        );
+        assert_eq!(
+            source_badge_for(&local_git, false, true, false).as_deref(),
+            Some("Local checkout")
+        );
+        assert_eq!(
+            source_badge_for(&Backend::Disabled, true, true, false).as_deref(),
+            Some("Fork · Homebrew")
+        );
+        assert_eq!(
+            source_badge_for(&Backend::Disabled, false, true, false).as_deref(),
+            Some("Fork")
+        );
+        assert_eq!(
+            source_badge_for(&Backend::Disabled, false, true, true).as_deref(),
+            Some("Dev build")
+        );
+        assert_eq!(
+            source_badge_for(&Backend::Disabled, false, false, false),
+            None
         );
     }
 }
