@@ -4,9 +4,12 @@
 use super::*;
 use std::collections::VecDeque;
 
-/// Allow a tool requested alongside visible text to reach the client before
-/// settling. Silence, reasoning and usage alone never complete a yielded turn.
+/// Once a drained turn speaks again, allow a tool requested alongside that
+/// text to reach the client before settling.
 const DRAIN_QUIET: Duration = Duration::from_secs(8);
+/// A yield with no closing text: wait this long for the delayed tool call or
+/// wake (seen ~37s after `end_turn`), then settle rather than hang until Stop.
+const YIELD_QUIET: Duration = Duration::from_secs(45);
 /// Bound a stuck yielded turn, but report a timeout rather than false success.
 const DRAIN_LIMIT: Duration = Duration::from_secs(60 * 60);
 
@@ -1187,29 +1190,35 @@ impl Protocol {
                         result["stopReason"].as_str().unwrap_or("")
                     ));
                 }
-                // `end_turn` can be a yield even after visible progress text
-                // in a short turn. Always listen for continuation, and settle
-                // only a visible answer with no outstanding tool work.
+                // `end_turn` is a yield when agy hands off to a background
+                // task or holds a tool call back. A reply that ends in text
+                // with no tool running or question open finishes now; anything
+                // else drains so later updates and approvals stay in the turn.
+                // Text-only requests and probes run no tools, so never yield.
                 if self.request.kind == Kind::Antigravity
                     && !self.acp.cancelling
+                    && !self.probe
+                    && !self.request.settings.text_only
                     && result["stopReason"] == "end_turn"
                 {
                     let running = self
                         .tools
                         .values()
                         .any(|tool| tool.state == ToolState::Running);
-                    let now = Instant::now();
-                    self.acp.stage = Stage::Drain;
                     if self.acp.question_answer.is_some() {
+                        self.acp.stage = Stage::Drain;
                         self.acp_send_answer(stdin)?;
                         events.append(&mut self.acp.notices);
                         return Ok(events);
                     }
-                    self.acp.drain_deadline = Some(now + DRAIN_LIMIT);
-                    self.acp.drain_finish =
-                        (self.acp.last_text && !running).then_some(now + DRAIN_QUIET);
-                    events.append(&mut self.acp.notices);
-                    return Ok(events);
+                    if running || !self.acp.last_text || self.acp_waiting_for_answer() {
+                        let now = Instant::now();
+                        self.acp.stage = Stage::Drain;
+                        self.acp.drain_deadline = Some(now + DRAIN_LIMIT);
+                        self.acp.drain_finish = (!running).then_some(now + YIELD_QUIET);
+                        events.append(&mut self.acp.notices);
+                        return Ok(events);
+                    }
                 }
                 if self.request.kind == Kind::Hermes
                     && !self.acp.background.is_empty()
@@ -1421,28 +1430,27 @@ impl Protocol {
         self.acp_drain_update(kind);
     }
     /// Keep listening across tool completions and silent model responses.
+    /// A running tool holds the turn open (up to the drain limit); otherwise
+    /// text settles after a short quiet and anything else after a long one.
     /// Usage/configuration notifications carry no turn-completion signal.
     fn acp_drain_update(&mut self, kind: &str) {
         if self.acp.stage != Stage::Drain || self.acp.cancelling {
             return;
         }
-        match kind {
-            "agent_message_chunk" | "agent_message" => {
-                let running = self
-                    .tools
-                    .values()
-                    .any(|tool| tool.state == ToolState::Running);
-                self.acp.drain_finish = (!running).then_some(Instant::now() + DRAIN_QUIET);
-            }
+        let quiet = match kind {
+            "agent_message_chunk" | "agent_message" => DRAIN_QUIET,
             "agent_thought_chunk"
             | "agent_thought"
             | "tool_call"
             | "tool_call_update"
-            | "tool_call_content_chunk" => {
-                self.acp.drain_finish = None;
-            }
-            _ => {}
-        }
+            | "tool_call_content_chunk" => YIELD_QUIET,
+            _ => return,
+        };
+        let running = self
+            .tools
+            .values()
+            .any(|tool| tool.state == ToolState::Running);
+        self.acp.drain_finish = (!running).then_some(Instant::now() + quiet);
     }
     fn acp_background(&mut self, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
         let finished: Vec<_> = self
@@ -2037,26 +2045,29 @@ mod tests {
 
     #[test]
     fn antigravity_drain_does_not_finish_on_usage_without_an_answer() {
-        for kind in [
-            "usage_update",
-            "agent_thought_chunk",
-            "config_option_update",
-        ] {
+        for kind in ["usage_update", "config_option_update"] {
             let mut p = protocol(Kind::Antigravity);
             p.acp.stage = Stage::Drain;
-
             p.acp_update(
                 &json!({"sessionUpdate":kind,"content":{"text":"Still thinking"},"used":42}),
                 &mut Vec::new(),
             );
-            // Advance only an armed finish deadline; no wall-clock sleep.
-            if p.acp.drain_finish.is_some() {
-                p.acp.drain_finish = Some(Instant::now());
-            }
+            assert!(p.acp.drain_finish.is_none(), "{kind} arms no finish");
             let events = p.acp_tick(&mut Vec::new()).unwrap();
             assert!(!p.done, "{kind} is not a final answer");
             assert!(!events.contains(&Event::Done));
         }
+        // Reasoning keeps the long wait for a delayed tool call or wake.
+        let mut p = protocol(Kind::Antigravity);
+        p.acp.stage = Stage::Drain;
+        p.acp_update(
+            &json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"Still thinking"}}),
+            &mut Vec::new(),
+        );
+        assert!(p
+            .acp
+            .drain_finish
+            .is_some_and(|finish| finish > Instant::now() + DRAIN_QUIET));
     }
 
     #[test]
@@ -2077,14 +2088,26 @@ mod tests {
     fn antigravity_drain_empty_text_and_metadata_cannot_complete_work() {
         let mut p = protocol(Kind::Antigravity);
         p.acp.stage = Stage::Drain;
+        p.acp_update(
+            &json!({"sessionUpdate":"tool_call","toolCallId":"task","status":"in_progress"}),
+            &mut Vec::new(),
+        );
+        assert!(
+            p.acp.drain_finish.is_none(),
+            "a running tool holds the turn"
+        );
         for update in [
-            json!({"sessionUpdate":"tool_call","toolCallId":"task","status":"in_progress"}),
             json!({"sessionUpdate":"tool_call_update","toolCallId":"task","status":"completed"}),
             json!({"sessionUpdate":"agent_message_chunk","content":{"text":""}}),
             json!({"sessionUpdate":"usage_update","used":42}),
         ] {
             p.acp_update(&update, &mut Vec::new());
-            assert!(p.acp.drain_finish.is_none());
+            assert!(
+                p.acp
+                    .drain_finish
+                    .is_some_and(|finish| finish > Instant::now() + DRAIN_QUIET),
+                "no text yet: only the long wait is armed"
+            );
             assert!(p.acp_tick(&mut Vec::new()).unwrap().is_empty());
             assert!(!p.done);
         }
@@ -2105,12 +2128,18 @@ mod tests {
             &json!({"sessionUpdate":"tool_call_update","toolCallId":"next","status":"completed"}),
             &mut Vec::new(),
         );
-        assert!(p.acp.drain_finish.is_none());
+        assert!(p
+            .acp
+            .drain_finish
+            .is_some_and(|finish| finish > Instant::now() + DRAIN_QUIET));
         p.acp_update(
             &json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Finished"}}),
             &mut Vec::new(),
         );
-        assert!(p.acp.drain_finish.is_some());
+        assert!(p
+            .acp
+            .drain_finish
+            .is_some_and(|finish| finish <= Instant::now() + DRAIN_QUIET));
         p.acp.drain_finish = Some(Instant::now());
         assert_eq!(p.acp_tick(&mut Vec::new()).unwrap(), vec![Event::Done]);
     }
@@ -2200,7 +2229,10 @@ mod tests {
             .unwrap();
         assert!(!p.done);
         assert_eq!(p.acp.stage, Stage::Drain);
-        assert!(p.acp.drain_finish.is_none());
+        assert!(p
+            .acp
+            .drain_finish
+            .is_some_and(|finish| finish > Instant::now() + DRAIN_QUIET));
         assert!(!events.contains(&Event::Done));
 
         // The server's safety check releases the tool call later.
@@ -2211,57 +2243,6 @@ mod tests {
         .unwrap();
         assert!(!p.done);
         assert!(p.acp.drain_finish.is_none());
-        p.frame(
-            update(json!({"sessionUpdate":"tool_call_update","toolCallId":"edit","status":"completed"})),
-            &mut out,
-        )
-        .unwrap();
-        assert!(!p.done);
-        p.frame(
-            update(json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Done."}})),
-            &mut out,
-        )
-        .unwrap();
-        p.frame(
-            update(json!({"sessionUpdate":"usage_update","used":1,"size":10})),
-            &mut out,
-        )
-        .unwrap();
-        p.acp.drain_finish = Some(Instant::now());
-        assert_eq!(p.acp_tick(&mut Vec::new()).unwrap(), vec![Event::Done]);
-    }
-
-    #[test]
-    fn antigravity_watches_visible_progress_for_out_of_turn_work() {
-        let mut p = protocol(Kind::Antigravity);
-        p.request.binary = "agy".into();
-        p.request.settings.access = AccessMode::FullAccess;
-        p.acp.stage = Stage::Prompt;
-        p.acp.session = "s".into();
-        p.acp.sequence = 7;
-
-        let mut out = Vec::new();
-        let update = |update: Value| json!({"method":"session/update","params":{"sessionId":"s","update":update}});
-        p.frame(
-            update(json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Findings so far."}})),
-            &mut out,
-        )
-        .unwrap();
-        let events = p
-            .frame(json!({"id":7,"result":{"stopReason":"end_turn"}}), &mut out)
-            .unwrap();
-        assert!(!p.done);
-        assert_eq!(p.acp.stage, Stage::Drain);
-        assert!(p.acp.drain_finish.is_some());
-        assert!(!events.contains(&Event::Done));
-
-        // The agent keeps editing out-of-turn after the visible summary.
-        p.frame(
-            update(json!({"sessionUpdate":"tool_call","toolCallId":"edit","name":"edit_file","kind":"edit","title":"Edit","status":"in_progress","rawInput":{"Path":"x"}})),
-            &mut out,
-        )
-        .unwrap();
-        assert!(!p.done);
         p.frame(
             update(json!({"sessionUpdate":"tool_call_update","toolCallId":"edit","status":"completed"})),
             &mut out,
@@ -2299,8 +2280,72 @@ mod tests {
         let events = p
             .frame(json!({"id":7,"result":{"stopReason":"end_turn"}}), &mut out)
             .unwrap();
+        assert_eq!(
+            events,
+            vec![Event::Done],
+            "no grace period on a plain reply"
+        );
+        assert!(p.done);
+    }
+
+    #[test]
+    fn antigravity_drains_a_text_ending_yield_while_a_question_is_open() {
+        let mut p = protocol(Kind::Antigravity);
+        p.acp.stage = Stage::Prompt;
+        p.acp.session = "s".into();
+        p.acp.sequence = 7;
+        let mut out = Vec::new();
+        let update = |update: Value| json!({"method":"session/update","params":{"sessionId":"s","update":update}});
+        p.frame(
+            update(
+                json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Before I start:"}}),
+            ),
+            &mut out,
+        )
+        .unwrap();
+        p.frame(update(json!({"sessionUpdate":"tool_call","toolCallId":"ask","name":"ask_question","title":"Run ask_question","status":"in_progress","rawInput":{"questions":[{"question":"Which?","options":["A","B"]}]}})), &mut out).unwrap();
+        assert!(p.acp_waiting_for_answer());
+        let events = p
+            .frame(json!({"id":7,"result":{"stopReason":"end_turn"}}), &mut out)
+            .unwrap();
         assert!(!events.contains(&Event::Done));
+        assert_eq!(p.acp.stage, Stage::Drain);
         assert!(!p.done);
+    }
+
+    #[test]
+    fn antigravity_text_only_requests_finish_without_draining() {
+        let mut p = protocol(Kind::Antigravity);
+        p.request.settings.text_only = true;
+        p.acp.stage = Stage::Prompt;
+        p.acp.session = "s".into();
+        p.acp.sequence = 7;
+        let events = p
+            .frame(
+                json!({"id":7,"result":{"stopReason":"end_turn"}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(events, vec![Event::Done]);
+        assert!(p.done);
+    }
+
+    #[test]
+    fn antigravity_settles_a_text_free_yield_after_the_long_quiet() {
+        let mut p = protocol(Kind::Antigravity);
+        p.acp.stage = Stage::Prompt;
+        p.acp.session = "s".into();
+        p.acp.sequence = 7;
+        let mut out = Vec::new();
+        p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"read","name":"view_file","status":"completed"}}}), &mut out).unwrap();
+        let events = p
+            .frame(json!({"id":7,"result":{"stopReason":"end_turn"}}), &mut out)
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(p.acp.stage, Stage::Drain);
+        let finish = p.acp.drain_finish.expect("a text-free yield is bounded");
+        assert!(finish > Instant::now() + DRAIN_QUIET);
+        assert!(p.acp_tick(&mut out).unwrap().is_empty());
         p.acp.drain_finish = Some(Instant::now());
         assert_eq!(p.acp_tick(&mut out).unwrap(), vec![Event::Done]);
         assert!(p.done);
@@ -2322,17 +2367,12 @@ mod tests {
                     assert_eq!(request["params"]["prompt"][0]["text"], "Hello");
                     let live = p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}}}),&mut out).unwrap();
                     assert!(live.contains(&Event::Text("Hello".into())));
-                    let mut events = p
+                    let events = p
                         .frame(
                             json!({"id":request["id"],"result":{"stopReason":"end_turn"}}),
                             &mut out,
                         )
                         .unwrap();
-                    if kind == Kind::Antigravity {
-                        assert!(events.is_empty());
-                        p.acp.drain_finish = Some(Instant::now());
-                        events = p.acp_tick(&mut out).unwrap();
-                    }
                     assert_eq!(events, vec![Event::Done]);
                     break;
                 }
