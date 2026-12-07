@@ -126,6 +126,7 @@ fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut Te
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    ..Default::default()
                 }],
                 cx,
             );
@@ -165,7 +166,7 @@ fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut Te
 
             view.set_pending(vec![PendingMessage {
                 id: "follow-up".into(), text: "Another detail".into(), error: None,
-                sent_at: None, attachments: Vec::new(),
+                sent_at: None, attachments: Vec::new(), ..Default::default()
             }], cx);
             assert!(view.stacks_on_next(2));
             let follow_up = view.rows.iter().position(|r| matches!(r.body, Body::Pending(0))).unwrap();
@@ -202,6 +203,7 @@ fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
                             error: None,
                             sent_at: None,
                             attachments: Vec::new(),
+                            ..Default::default()
                         }],
                         cx,
                     );
@@ -287,6 +289,7 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
                         error: None,
                         sent_at: None,
                         attachments: Vec::new(),
+                        ..Default::default()
                     }],
                     cx,
                 );
@@ -498,6 +501,7 @@ fn mono_follow_ups_stay_above_thinking_until_the_final_answer(cx: &mut TestAppCo
                 error: None,
                 sent_at: None,
                 attachments: Vec::new(),
+                ..Default::default()
             }],
             cx,
         );
@@ -933,7 +937,7 @@ fn multiline_sends_keep_sliding_when_the_composer_shrinks_and_delivery_is_immedi
             window.update(cx, |chat, _, cx| {
                 let sent = chat.input.update(cx, |input, cx| input.take(cx)).unwrap();
                 chat.transcript.update(cx, |view, cx| {
-                    view.set_pending(vec![PendingMessage {id:"queued".into(),text:sent.clone().into(),error:None,sent_at:None,attachments:Vec::new()}], cx);
+                    view.set_pending(vec![PendingMessage {id:"queued".into(),text:sent.clone().into(),error:None,sent_at:None,attachments:Vec::new(),..Default::default()}], cx);
                     let born = Instant::now() - std::time::Duration::from_millis(10);
                     view.pending_entrances.insert("queued".into(), born);
                     if remove_first {
@@ -1031,6 +1035,7 @@ fn delivery_does_not_restart_settled_bubbles_or_override_reduced_motion(cx: &mut
                         error: None,
                         sent_at: None,
                         attachments: Vec::new(),
+                        ..Default::default()
                     }],
                     cx,
                 );
@@ -1719,6 +1724,7 @@ fn queued_messages_contribute_their_height_once(cx: &mut TestAppContext) {
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    ..Default::default()
                 }],
                 cx,
             );

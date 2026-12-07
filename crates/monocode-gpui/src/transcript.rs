@@ -68,13 +68,14 @@ pub(crate) struct LaunchView {
     pub cwd: String,
 }
 /// A message the Mono has not taken yet, shown where it will land.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct PendingMessage {
     pub id: String,
     pub text: SharedString,
     pub error: Option<String>,
     pub sent_at: Option<u64>,
     pub attachments: Vec<std::path::PathBuf>,
+    pub source_card_id: Option<String>,
 }
 struct TakenMessage {
     text: SharedString,
@@ -4771,16 +4772,15 @@ impl TranscriptView {
             )
             .into_any_element()
     }
-    /// The first reply the user sent after `message`, queued ones included,
-    /// which answers any choices that message offered.
-    fn reply_after(&self, message: usize) -> Option<String> {
-        self.messages
-            .get(message + 1..)?
+    /// Resolves the answer for a `choices` card at `row_start`: its own recorded
+    /// `chosen` value if present, or the first unclaimed user reply after it.
+    fn choices_answer(&self, row_start: usize, value: &serde_json::Value) -> Option<String> {
+        let pending: Vec<(Option<&str>, &str)> = self
+            .pending
             .iter()
-            .find(|m| m.role == "user")
-            .and_then(|m| self.source.get(m.start))
-            .map(|row| row.text.clone())
-            .or_else(|| self.pending.first().map(|p| p.text.to_string()))
+            .map(|p| (p.source_card_id.as_deref(), p.text.as_ref()))
+            .collect();
+        monocode_core::mono::cards::resolve_choices_answer(&self.source, row_start, value, &pending)
     }
     fn row_body(
         &mut self,
@@ -4907,7 +4907,9 @@ impl TranscriptView {
                     .into_any_element()
             }
             Body::MonoCard(ref value) => {
-                let chosen = self.reply_after(row.message);
+                let chosen = (value["type"] == "choices")
+                    .then(|| self.choices_answer(message_start, value))
+                    .flatten();
                 crate::monos::cards::render(value, chosen.as_deref(), ix, &mut self.mono_cards, cx)
             }
             Body::MonoDivider => mono_divider::render(),
@@ -7041,6 +7043,7 @@ mod scroll_tests {
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    ..Default::default()
                 }],
                 cx,
             );
@@ -7149,6 +7152,7 @@ mod scroll_tests {
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    ..Default::default()
                 }],
                 cx,
             );

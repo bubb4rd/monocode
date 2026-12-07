@@ -345,9 +345,121 @@ pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value,
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
 
+/// Resolves the answer for a `choices` card at row index `target_at`.
+///
+/// Prefers the card's own recorded `"chosen"` field. For unanswered cards (or
+/// legacy transcripts without `"chosen"`), falls back to the first unclaimed
+/// user reply after the card, skipping replies that were produced by clicking
+/// another `choices` card so answering one card never settles its siblings.
+pub fn resolve_choices_answer(
+    rows: &[crate::transcript::Row],
+    target_at: usize,
+    target_value: &Value,
+    pending: &[(Option<&str>, &str)],
+) -> Option<String> {
+    if let Some(chosen) = target_value["chosen"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(chosen.to_owned());
+    }
+    let target_id = target_value["id"].as_str().filter(|s| !s.trim().is_empty());
+    if let Some(id) = target_id {
+        if let Some((_, text)) = pending.iter().find(|(cid, _)| *cid == Some(id)) {
+            return Some((*text).to_owned());
+        }
+    }
+
+    let mut user_replies: Vec<(usize, String)> = Vec::new();
+    let mut answered_cards: Vec<(usize, Option<String>, String)> = Vec::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let mut end = at + 1;
+        while end < rows.len() && !rows[end].first {
+            end += 1;
+        }
+        let role = rows[at].role.as_str();
+        if role == "user" {
+            let text: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
+            user_replies.push((at, text));
+        } else if role == "mono-card" {
+            let raw: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
+            if raw.contains("\"choices\"") && raw.contains("\"chosen\"") {
+                if let Ok(card) = serde_json::from_str::<Value>(&raw) {
+                    if card["type"] == "choices" {
+                        if let Some(chosen) =
+                            card["chosen"].as_str().filter(|s| !s.trim().is_empty())
+                        {
+                            let expected = card["chosenMessage"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(chosen)
+                                .to_owned();
+                            let id = card["id"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_owned);
+                            answered_cards.push((at, id, expected));
+                        }
+                    }
+                }
+            }
+        }
+        at = end;
+    }
+
+    let mut claimed_users = vec![false; user_replies.len()];
+    let mut claimed_pending = vec![false; pending.len()];
+    for (card_at, card_id, expected) in &answered_cards {
+        let expected_trimmed = expected.trim();
+        if let Some(u_ix) = user_replies
+            .iter()
+            .enumerate()
+            .position(|(ix, (row_at, text))| {
+                !claimed_users[ix] && *row_at > *card_at && text.trim() == expected_trimmed
+            })
+        {
+            claimed_users[u_ix] = true;
+            continue;
+        }
+        if let Some(p_ix) = pending.iter().enumerate().position(|(ix, (cid, text))| {
+            !claimed_pending[ix]
+                && ((card_id.is_some() && *cid == card_id.as_deref())
+                    || (cid.is_none() && text.trim() == expected_trimmed))
+        }) {
+            claimed_pending[p_ix] = true;
+        }
+    }
+
+    if let Some((_, text)) = user_replies
+        .iter()
+        .enumerate()
+        .find(|(ix, (row_at, _))| !claimed_users[*ix] && *row_at > target_at)
+        .map(|(_, reply)| reply)
+    {
+        return Some(text.clone());
+    }
+
+    pending
+        .iter()
+        .enumerate()
+        .find(|(ix, (cid, _))| !claimed_pending[*ix] && cid.is_none())
+        .map(|(_, (_, text))| (*text).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcript::Row;
+
+    fn msg_row(role: &str, text: &str) -> Row {
+        Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
 
     #[test]
     fn cards_validate_fields_and_do_not_accept_arbitrary_links_or_commands() {
@@ -429,5 +541,138 @@ mod tests {
             parse_mono_proposal(&json!({"name": "Bad", "purpose": "x", "color": "red"})).is_err()
         );
         assert!(parse_mono_proposal(&json!({})).is_err());
+    }
+
+    #[test]
+    fn resolve_choices_answer_keeps_sibling_cards_independent() {
+        let card1 = json!({
+            "id": "c1",
+            "type": "choices",
+            "question": "Kenning?",
+            "options": ["Commit locally", "Discard"],
+            "chosen": "Commit locally",
+            "chosenMessage": "Kenning?\nCommit locally"
+        });
+        let card2 = json!({
+            "id": "c2",
+            "type": "choices",
+            "question": "MonoCode?",
+            "options": ["Hand off", "Leave local"]
+        });
+
+        // While card 1's reply is still queued in pending, card 2 stays unanswered.
+        let rows_pending = [
+            msg_row("assistant", "Two decisions:"),
+            msg_row("mono-card", &card1.to_string()),
+            msg_row("mono-card", &card2.to_string()),
+        ];
+        let pending = [(Some("c1"), "Kenning?\nCommit locally")];
+        assert_eq!(
+            resolve_choices_answer(&rows_pending, 1, &card1, &pending).as_deref(),
+            Some("Commit locally")
+        );
+        assert_eq!(
+            resolve_choices_answer(&rows_pending, 2, &card2, &pending),
+            None
+        );
+
+        // Once card 1's reply lands as a user row, card 1 claims it and card 2 stays unanswered.
+        let rows_dispatched = [
+            msg_row("assistant", "Two decisions:"),
+            msg_row("mono-card", &card1.to_string()),
+            msg_row("mono-card", &card2.to_string()),
+            msg_row("user", "Kenning?\nCommit locally"),
+            msg_row("assistant", "Committed."),
+        ];
+        assert_eq!(
+            resolve_choices_answer(&rows_dispatched, 1, &card1, &[]).as_deref(),
+            Some("Commit locally")
+        );
+        assert_eq!(
+            resolve_choices_answer(&rows_dispatched, 2, &card2, &[]),
+            None
+        );
+
+        // A later custom typed reply from the user settles the remaining unanswered card 2.
+        let mut rows_custom = rows_dispatched.to_vec();
+        rows_custom.push(msg_row("user", "Leave MonoCode alone for now"));
+        assert_eq!(
+            resolve_choices_answer(&rows_custom, 1, &card1, &[]).as_deref(),
+            Some("Commit locally")
+        );
+        assert_eq!(
+            resolve_choices_answer(&rows_custom, 2, &card2, &[]).as_deref(),
+            Some("Leave MonoCode alone for now")
+        );
+    }
+
+    #[test]
+    fn resolve_choices_answer_handles_reverse_order_and_duplicate_labels() {
+        // Card 2 answered first while Card 1 stays open.
+        let card1 = json!({
+            "id": "c1",
+            "type": "choices",
+            "options": ["Yes", "No"]
+        });
+        let card2 = json!({
+            "id": "c2",
+            "type": "choices",
+            "options": ["Yes", "No"],
+            "chosen": "Yes"
+        });
+        let rows = [
+            msg_row("mono-card", &card1.to_string()),
+            msg_row("mono-card", &card2.to_string()),
+            msg_row("user", "Yes"),
+        ];
+        assert_eq!(resolve_choices_answer(&rows, 0, &card1, &[]), None);
+        assert_eq!(
+            resolve_choices_answer(&rows, 1, &card2, &[]).as_deref(),
+            Some("Yes")
+        );
+
+        // Answering a later card 3 does not settle an earlier unanswered card 1.
+        let card3 = json!({
+            "id": "c3",
+            "type": "choices",
+            "options": ["Ship", "Hold"],
+            "chosen": "Ship"
+        });
+        let rows_with_third = [
+            msg_row("mono-card", &card1.to_string()),
+            msg_row("mono-card", &card2.to_string()),
+            msg_row("user", "Yes"),
+            msg_row("mono-card", &card3.to_string()),
+            msg_row("user", "Ship"),
+        ];
+        assert_eq!(
+            resolve_choices_answer(&rows_with_third, 0, &card1, &[]),
+            None
+        );
+        assert_eq!(
+            resolve_choices_answer(&rows_with_third, 1, &card2, &[]).as_deref(),
+            Some("Yes")
+        );
+        assert_eq!(
+            resolve_choices_answer(&rows_with_third, 3, &card3, &[]).as_deref(),
+            Some("Ship")
+        );
+    }
+
+    #[test]
+    fn resolve_choices_answer_preserves_legacy_positional_fallback() {
+        let legacy = json!({
+            "id": "legacy",
+            "type": "choices",
+            "options": ["Review it", "Wait"]
+        });
+        let rows = [
+            msg_row("mono-card", &legacy.to_string()),
+            msg_row("user", "Run only integration tests"),
+        ];
+        assert_eq!(
+            resolve_choices_answer(&rows, 0, &legacy, &[]).as_deref(),
+            Some("Run only integration tests")
+        );
     }
 }

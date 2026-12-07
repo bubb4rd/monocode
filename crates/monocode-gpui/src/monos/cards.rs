@@ -164,10 +164,14 @@ fn choices(
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned);
     let multi = value["multi"].as_bool().unwrap_or(false);
-    let card_id = value["id"]
+    let explicit_id = value["id"]
         .as_str()
-        .map(str::to_owned)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let card_id = explicit_id
+        .clone()
         .unwrap_or_else(|| format!("choices-{row_ix}"));
+    let question_for_action = question.clone();
     let answered = chosen.is_some();
 
     let picked_set: HashSet<usize> = if let Some(reply) = chosen {
@@ -207,18 +211,23 @@ fn choices(
     };
     let has_header = question.is_some() || note.is_some() || (multi && !answered);
     let has_question = question.is_some();
+    let status_selector_id = card_id.clone();
     let status_badge: AnyElement = if answered {
         card_surface::status_quiet("Answered", emerald_ink())
+            .debug_selector(move || format!("mono-choices-answered-{status_selector_id}"))
             .child(icon("check", 12.).text_color(emerald_ink()))
             .into_any_element()
     } else if multi {
-        card_surface::status_quiet("Multi-select", quiet_ink()).into_any_element()
+        card_surface::status_quiet("Multi-select", quiet_ink())
+            .debug_selector(move || format!("mono-choices-open-{status_selector_id}"))
+            .into_any_element()
     } else {
         card_surface::status_loud(
             "Needs choice",
             CardTone::Amber,
             Some(card_surface::status_dot(amber_ink()).into_any_element()),
         )
+        .debug_selector(move || format!("mono-choices-open-{status_selector_id}"))
         .into_any_element()
     };
 
@@ -331,6 +340,9 @@ fn choices(
 
                 let answer = option.label.clone();
                 let toggle_card_id = card_id.clone();
+                let click_explicit_id = explicit_id.clone();
+                let click_question = question_for_action.clone();
+                let option_selector_id = card_id.clone();
                 div()
                     .id(SharedString::from(format!("mono-choice-{card_id}-{ix}")))
                     .debug_selector(move || format!("mono-choice-{ix}"))
@@ -365,13 +377,23 @@ fn choices(
                                     }
                                     cx.notify();
                                 } else {
-                                    cx.emit(CardAction(json!({"type":"choice","text":answer})));
+                                    let mut payload = json!({"type": "choice", "text": answer});
+                                    if let Some(id) = &click_explicit_id {
+                                        payload["id"] = json!(id);
+                                    }
+                                    if let Some(q) = &click_question {
+                                        payload["question"] = json!(q);
+                                    }
+                                    cx.emit(CardAction(payload));
                                 }
                             }))
                     })
                     .child(mark)
                     .child(
                         div()
+                            .debug_selector(move || {
+                                format!("mono-choice-option-{option_selector_id}-{ix}")
+                            })
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -432,6 +454,8 @@ fn choices(
     if !answered {
         if multi {
             let submit_card_id = card_id.clone();
+            let submit_explicit_id = explicit_id.clone();
+            let submit_question = question_for_action.clone();
             let can_send = selected_count > 0;
             let status_text = if selected_count == 0 {
                 "None selected".to_string()
@@ -495,7 +519,14 @@ fn choices(
                                     .collect::<Vec<_>>()
                                     .join(", ");
                                 if !reply.is_empty() {
-                                    cx.emit(CardAction(json!({"type":"choice","text":reply})));
+                                    let mut payload = json!({"type": "choice", "text": reply});
+                                    if let Some(id) = &submit_explicit_id {
+                                        payload["id"] = json!(id);
+                                    }
+                                    if let Some(q) = &submit_question {
+                                        payload["question"] = json!(q);
+                                    }
+                                    cx.emit(CardAction(payload));
                                 }
                             }))
                         }),
@@ -2087,6 +2118,16 @@ impl Monos {
                         value["answer"] = json!(mono::cards::peer_answer_preview(answer));
                     }
                 }
+            } else if value["type"] == "choices" {
+                if let Some(CardOutcome::Answered { answer, message }) = mono.card_outcomes.get(&id)
+                {
+                    value["chosen"] = json!(answer);
+                    if let Some(msg) = message.as_deref().filter(|m| m != answer) {
+                        value["chosenMessage"] = json!(msg);
+                    } else if let Some(obj) = value.as_object_mut() {
+                        obj.remove("chosenMessage");
+                    }
+                }
             } else if value["type"] == "document" {
                 if let Some(document) = mono
                     .documents
@@ -2130,6 +2171,41 @@ impl Monos {
         }
     }
 
+    fn has_sibling_choices_card(&self, mono_id: &str, card_id: &str, cx: &App) -> bool {
+        let Some(chat) = self.chats.get(mono_id) else {
+            return false;
+        };
+        let rows = chat.read(cx).mono_rows(cx);
+        let Some(card_ix) = rows.iter().position(|r| {
+            r.role == "mono-card"
+                && serde_json::from_str::<Value>(&r.text)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(str::to_owned))
+                    .as_deref()
+                    == Some(card_id)
+        }) else {
+            return false;
+        };
+        let start = rows[..card_ix]
+            .iter()
+            .rposition(|r| r.first && r.role == "user")
+            .map_or(0, |ix| ix + 1);
+        let end = rows[card_ix + 1..]
+            .iter()
+            .position(|r| r.first && r.role == "user")
+            .map_or(rows.len(), |off| card_ix + 1 + off);
+        rows[start..end]
+            .iter()
+            .filter(|r| {
+                r.role == "mono-card"
+                    && serde_json::from_str::<Value>(&r.text)
+                        .ok()
+                        .is_some_and(|v| v["type"] == "choices")
+            })
+            .count()
+            > 1
+    }
+
     pub(super) fn hold_card(&mut self, session: i64, mono: &str, value: Value) {
         if let Some(run) = self.running.get_mut(&session) {
             run.cards.push(value);
@@ -2159,9 +2235,63 @@ impl Monos {
         }
         match kind {
             "choice" => {
-                if let Some(text) = value["text"].as_str() {
-                    self.enqueue(mono, text.into(), Vec::new(), false, cx);
+                let Some(answer) = value["text"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return;
+                };
+                let card_id = value["id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let question = value["question"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                if let Some(card_id) = card_id
+                    && self.roster.get(mono).is_some_and(|m| {
+                        matches!(
+                            m.card_outcomes.get(card_id),
+                            Some(CardOutcome::Answered { .. })
+                        )
+                    })
+                {
+                    return;
                 }
+
+                let multiple_in_group =
+                    card_id.is_some_and(|id| self.has_sibling_choices_card(mono, id, cx));
+                let sent_text = match question {
+                    Some(q) if multiple_in_group => format!("{q}\n{answer}"),
+                    _ => answer.to_owned(),
+                };
+
+                if let Some(card_id) = card_id {
+                    let message = (sent_text != answer).then(|| sent_text.clone());
+                    if let Some(m) = self.roster.get_mut(mono) {
+                        m.card_outcomes.insert(
+                            card_id.to_owned(),
+                            CardOutcome::Answered {
+                                answer: answer.to_owned(),
+                                message,
+                            },
+                        );
+                    }
+                    self.save(cx);
+                    self.refresh_cards_for(mono, cx);
+                }
+
+                self.enqueue_for_card(
+                    mono,
+                    sent_text,
+                    Vec::new(),
+                    false,
+                    card_id.map(str::to_owned),
+                    cx,
+                );
             }
             "focus-composer" => {
                 if let Some(handle) = self.parent_window

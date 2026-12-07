@@ -1006,6 +1006,17 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) {
+        self.enqueue_for_card(id, text, attachments, internal, None, cx);
+    }
+    pub(super) fn enqueue_for_card(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        source_card_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mono) = self.roster.get_mut(id) {
             mono.outbox.push(Message {
                 id: mono::new_id(),
@@ -1014,6 +1025,7 @@ impl Monos {
                 internal,
                 error: None,
                 attachments,
+                source_card_id,
                 ..Default::default()
             });
             self.save(cx);

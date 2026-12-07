@@ -91,6 +91,11 @@ pub enum CardOutcome {
         #[serde(rename = "habitId")]
         habit_id: String,
     },
+    Answered {
+        answer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     Dismissed,
 }
 
@@ -286,6 +291,8 @@ pub struct Message {
     pub peer_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub peer_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_card_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -188,6 +188,7 @@ impl Conversation {
                 error: m.error.clone(),
                 sent_at: m.sent_at,
                 attachments: m.attachments.iter().map(PathBuf::from).collect(),
+                source_card_id: m.source_card_id.clone(),
             })
             .collect();
         self.transcript
