@@ -3868,11 +3868,28 @@ impl Render for Conversation {
             ));
         }
         if self.settings.mono.is_some() {
+            crate::native_view_gate::set_conversation_obscured(
+                self.menu.is_some()
+                    || self.response_menu.is_some()
+                    || self.git_picker.is_some()
+                    || self.file_drag
+                    || self.mono_ui.models.is_some(),
+            );
             return self.render_mono(window, cx);
         }
         if !self.summary.has_messages {
+            crate::native_view_gate::set_conversation_obscured(false);
             return self.empty(window, cx);
         }
+        let remote_plan = self.remote_plan_reader(cx);
+        let conversation_obscured = self.menu.is_some()
+            || self.response_menu.is_some()
+            || self.git_picker.is_some()
+            || self.btw.is_some()
+            || self.file_drag
+            || !self.questions.is_empty()
+            || remote_plan.is_some();
+        crate::native_view_gate::set_conversation_obscured(conversation_obscured);
         self.attachment_drop_target("session-chat", cx)
             .relative()
             .capture_action(
@@ -3974,7 +3991,7 @@ impl Render for Conversation {
                     ),
             )
             .when_some(self.btw.as_ref(), |d, sheet| d.child(sheet.clone()))
-            .children(self.remote_plan_reader(cx))
+            .children(remote_plan)
             .into_any()
     }
 }

@@ -617,6 +617,7 @@ pub(crate) struct Shell {
     monos: Option<Entity<crate::monos::Monos>>,
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
+    html_modal: Option<(Entity<crate::inline_html::HtmlModal>, Subscription)>,
     app_bridge: Option<monocode_core::mono::bridge::Server>,
     mobile: mobile_host::Mobile,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
@@ -1022,6 +1023,7 @@ impl Shell {
             monos: None,
             quick_open: None,
             image_lightbox: None,
+            html_modal: None,
             app_bridge: None,
             mobile: mobile_host::Mobile::default(),
             app_results: HashMap::new(),
@@ -8936,6 +8938,21 @@ impl Render for Shell {
                     cx.notify();
                 }),
             )
+            .on_action(
+                cx.listener(|this, open: &crate::inline_html::ExpandHtml, window, cx| {
+                    let view =
+                        cx.new(|cx| crate::inline_html::HtmlModal::new(open.clone(), window, cx));
+                    let closed = cx.subscribe(
+                        &view,
+                        |this, _, _: &crate::inline_html::HtmlModalClosed, cx| {
+                            this.html_modal = None;
+                            cx.notify();
+                        },
+                    );
+                    this.html_modal = Some((view, closed));
+                    cx.notify();
+                }),
+            )
             .flex()
             .flex_col()
             .size_full()
@@ -9405,28 +9422,67 @@ impl Render for Shell {
                         p.side(Side::Top).align(crate::popover::Align::End)
                     })
             }))
-            .children(self.drag_ghost(cx))
-            .children(self.background_modal(window, cx))
-            .children(self.link_modal(window, cx))
-            .children(self.action_modal(window, cx))
-            .children(self.resource_modal(window, cx))
-            .children(self.quick_open_modal(window, cx))
-            .children(self.search_modal(window, cx))
-            .children(self.remote_project_modal(window, cx))
-            .children(self.clone_project_modal(window, cx))
-            .children(self.notice_modals(window, cx))
-            .children(self.folder_picker_popover(window, cx))
-            .children(crate::accounts::get(cx))
-            .children(
-                self.settings
+            .children({
+                let drag_ghost = self.drag_ghost(cx);
+                let background_modal = self.background_modal(window, cx);
+                let link_modal = self.link_modal(window, cx);
+                let action_modal = self.action_modal(window, cx);
+                let resource_modal = self.resource_modal(window, cx);
+                let quick_open_modal = self.quick_open_modal(window, cx);
+                let search_modal = self.search_modal(window, cx);
+                let remote_project_modal = self.remote_project_modal(window, cx);
+                let clone_project_modal = self.clone_project_modal(window, cx);
+                let notice_modals = self.notice_modals(window, cx);
+                let folder_picker_popover = self.folder_picker_popover(window, cx);
+                let accounts_overlay = crate::accounts::get(cx);
+                let mobile_overlay = self
+                    .settings
                     .clone()
-                    .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx))),
-            )
-            .children(
-                self.image_lightbox
-                    .as_ref()
-                    .map(|(view, _)| crate::image_lightbox::overlay(view)),
-            )
+                    .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx)));
+                let shell_obscured = self.menu.is_some()
+                    || drag_ghost.is_some()
+                    || background_modal.is_some()
+                    || link_modal.is_some()
+                    || action_modal.is_some()
+                    || resource_modal.is_some()
+                    || quick_open_modal.is_some()
+                    || search_modal.is_some()
+                    || remote_project_modal.is_some()
+                    || clone_project_modal.is_some()
+                    || !notice_modals.is_empty()
+                    || folder_picker_popover.is_some()
+                    || accounts_overlay.is_some()
+                    || mobile_overlay.is_some()
+                    || self.image_lightbox.is_some()
+                    || self.html_modal.is_some()
+                    || self.sidebar_peek.is_some();
+                crate::native_view_gate::set_shell_obscured(shell_obscured);
+                let mut overlays: Vec<AnyElement> = Vec::new();
+                overlays.extend(drag_ghost);
+                overlays.extend(background_modal);
+                overlays.extend(link_modal);
+                overlays.extend(action_modal);
+                overlays.extend(resource_modal);
+                overlays.extend(quick_open_modal);
+                overlays.extend(search_modal);
+                overlays.extend(remote_project_modal);
+                overlays.extend(clone_project_modal);
+                overlays.extend(notice_modals);
+                overlays.extend(folder_picker_popover);
+                overlays.extend(accounts_overlay.map(|v| v.into_any_element()));
+                overlays.extend(mobile_overlay);
+                overlays.extend(
+                    self.image_lightbox
+                        .as_ref()
+                        .map(|(view, _)| crate::image_lightbox::overlay(view).into_any_element()),
+                );
+                overlays.extend(
+                    self.html_modal.as_ref().map(|(view, _)| {
+                        crate::inline_html::modal_overlay(view).into_any_element()
+                    }),
+                );
+                overlays
+            })
             .map(|root| {
                 #[cfg(target_os = "linux")]
                 let caption = self.client_decorations;

@@ -31,6 +31,7 @@ pub(crate) fn start(cx: &mut App) {
         loop {
             cx.background_executor().timer(CHECK).await;
             let active = cx.update(crate::pulse::app_active);
+            crate::native_view_gate::set_app_active(active);
             let now = Instant::now();
             if active {
                 if inactive_since.take().is_some() {
@@ -58,6 +59,7 @@ pub(crate) fn start(cx: &mut App) {
 fn trim(cx: &mut App) {
     #[cfg(target_os = "macos")]
     gpui_apple::metal_renderer::trim();
+    crate::inline_html::suspend_all();
     cx.clear_sprite_atlases();
 }
 

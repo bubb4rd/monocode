@@ -115,6 +115,9 @@ fn row_bytes(row: &MarkdownRow) -> usize {
                     + std::mem::size_of_val(align.as_slice())
             }
             Part::Math(text) => text.capacity(),
+            Part::Media { src, alt, title } => {
+                src.capacity() + alt.capacity() + title.as_ref().map_or(0, String::capacity)
+            }
             _ => 0,
         }
 }
