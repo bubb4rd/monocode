@@ -22,11 +22,23 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    let version = env::var("MONOCODE_NATIVE_VERSION")
-        .unwrap_or_else(|_| env::var("CARGO_PKG_VERSION").unwrap());
-    println!("cargo:rustc-env=MONOCODE_NATIVE_VERSION={version}");
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    embed_git_metadata(&manifest_dir);
+    let repo_root = non_empty_env("MONOCODE_NATIVE_REPO_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let candidate = manifest_dir.join("../..");
+            fs::canonicalize(&candidate).unwrap_or(candidate)
+        });
+    let git_dir = resolve_git_dir(&repo_root);
+    let base_version = env::var("CARGO_PKG_VERSION").unwrap();
+    let version = non_empty_env("MONOCODE_NATIVE_VERSION").unwrap_or_else(|| {
+        git_dir
+            .as_ref()
+            .and_then(|_| derive_fork_version(&repo_root, &base_version))
+            .unwrap_or(base_version)
+    });
+    println!("cargo:rustc-env=MONOCODE_NATIVE_VERSION={version}");
+    embed_git_metadata(&repo_root, git_dir.as_deref());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon(&manifest_dir);
     }
@@ -55,6 +67,22 @@ fn resolve_git_dir(repo_root: &Path) -> Option<PathBuf> {
     })
 }
 
+fn resolve_common_git_dir(git_dir: &Path) -> PathBuf {
+    let commondir = git_dir.join("commondir");
+    if let Ok(rel) = fs::read_to_string(&commondir) {
+        let rel = rel.trim();
+        if !rel.is_empty() {
+            let path = PathBuf::from(rel);
+            return if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            };
+        }
+    }
+    git_dir.to_path_buf()
+}
+
 fn watch_git_head(git_dir: &Path) {
     let head = git_dir.join("HEAD");
     if head.is_file() {
@@ -68,10 +96,68 @@ fn watch_git_head(git_dir: &Path) {
             }
         }
     }
-    let packed = git_dir.join("packed-refs");
+    let common_dir = resolve_common_git_dir(git_dir);
+    let packed = common_dir.join("packed-refs");
     if packed.is_file() {
         println!("cargo:rerun-if-changed={}", packed.display());
     }
+    let tags_dir = common_dir.join("refs/tags");
+    if tags_dir.is_dir() {
+        println!("cargo:rerun-if-changed={}", tags_dir.display());
+    }
+}
+
+fn parse_fork_describe(described: &str, base_version: &str) -> Option<String> {
+    let prefix = format!("fork-v{base_version}-");
+    let tail = described.trim().strip_prefix(&prefix)?;
+    let mut parts = tail.split('-');
+    let fork_num = parts.next()?;
+    let distance = parts.next()?;
+    let sha_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if fork_num.is_empty()
+        || !fork_num.bytes().all(|b| b.is_ascii_digit())
+        || distance.is_empty()
+        || !distance.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let hex = sha_part.strip_prefix('g')?;
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if distance == "0" {
+        Some(format!("{base_version}-fork.{fork_num}"))
+    } else {
+        Some(format!("{base_version}-fork.{fork_num}.dev"))
+    }
+}
+
+fn derive_fork_version(repo_root: &Path, base_version: &str) -> Option<String> {
+    if base_version.contains('-') {
+        return None;
+    }
+    let pattern = format!("fork-v{base_version}-*");
+    let output = Command::new("git")
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "describe",
+            "--tags",
+            "--long",
+            "--match",
+            &pattern,
+            "HEAD",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let described = String::from_utf8_lossy(&output.stdout);
+    parse_fork_describe(&described, base_version)
 }
 
 fn git_head_sha(repo_root: &Path) -> Option<String> {
@@ -90,19 +176,12 @@ fn git_head_sha(repo_root: &Path) -> Option<String> {
     }
 }
 
-fn embed_git_metadata(manifest_dir: &Path) {
-    let repo_root = non_empty_env("MONOCODE_NATIVE_REPO_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let candidate = manifest_dir.join("../..");
-            fs::canonicalize(&candidate).unwrap_or(candidate)
-        });
-    let git_dir = resolve_git_dir(&repo_root);
-    if let Some(dir) = &git_dir {
+fn embed_git_metadata(repo_root: &Path, git_dir: Option<&Path>) {
+    if let Some(dir) = git_dir {
         watch_git_head(dir);
     }
     let git_sha = non_empty_env("MONOCODE_NATIVE_GIT_SHA")
-        .or_else(|| git_dir.as_ref().and_then(|_| git_head_sha(&repo_root)))
+        .or_else(|| git_dir.and_then(|_| git_head_sha(repo_root)))
         .unwrap_or_default();
     let git_short_sha = non_empty_env("MONOCODE_NATIVE_GIT_SHORT_SHA")
         .unwrap_or_else(|| git_sha.chars().take(8).collect());

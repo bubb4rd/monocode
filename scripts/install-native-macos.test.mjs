@@ -289,3 +289,128 @@ chmod 755 "$CARGO_TARGET_DIR/release/monocode-gpui"
   assert.equal(worktrees.length, 1, `expected temporary worktree cleanup, got: ${worktrees.join(", ")}`);
 });
 
+test("install-native-macos.sh derives fork-v* version suffixes from git tags unless overridden", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "monocode-install-fork-ver-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  const git = (cwd, args) => {
+    const res = spawnSync("git", args, { cwd, env: gitEnv, encoding: "utf8" });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed:\n${res.stdout}\n${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  const repo = join(directory, "repo");
+  const bin = join(directory, "bin");
+  const target = join(directory, "target");
+  const release = join(target, "release");
+  const dest = join(directory, "Applications", "Monocode Native.app");
+  await mkdir(join(repo, "scripts"), { recursive: true });
+  await mkdir(join(repo, "crates", "monocode-gpui", "assets", "material"), { recursive: true });
+  await mkdir(join(repo, "src-tauri", "icons"), { recursive: true });
+  await mkdir(join(repo, "src-tauri", "macos"), { recursive: true });
+  await mkdir(join(repo, "docs", "native"), { recursive: true });
+  await mkdir(bin, { recursive: true });
+  await mkdir(release, { recursive: true });
+
+  for (const scriptName of ["install-native-macos.sh", "bundle-native-macos.sh"]) {
+    const body = await readFile(join(root, "scripts", scriptName), "utf8");
+    await writeFile(join(repo, "scripts", scriptName), body);
+    await chmod(join(repo, "scripts", scriptName), 0o755);
+  }
+  await writeFile(
+    join(repo, "crates", "monocode-gpui", "Cargo.toml"),
+    '[package]\nname = "monocode-gpui"\nversion = "0.16.0"\n',
+  );
+  for (const rel of [
+    "LICENSE",
+    "NOTICE",
+    "docs/native/LICENSE-GPUI-APACHE",
+    "docs/native/LICENSE-MERMAID-MIT",
+    "crates/monocode-gpui/assets/hugeicons.LICENSE",
+    "crates/monocode-gpui/assets/dark-plus.LICENSE",
+    "crates/monocode-gpui/assets/native-editor.LICENSE.txt",
+    "crates/monocode-gpui/assets/material/LICENSE",
+    "src-tauri/icons/icon.icns",
+    "src-tauri/macos/Assets.car",
+  ]) {
+    await writeFile(join(repo, rel), "stub\n");
+  }
+
+  await writeFile(join(release, "monocode-gpui"), "#!/bin/sh\nexit 0\n");
+  await chmod(join(release, "monocode-gpui"), 0o755);
+
+  for (const [name, script] of [
+    ["uname", "#!/bin/sh\nprintf 'Darwin\\n'\n"],
+    ["codesign", "#!/bin/sh\nexit 0\n"],
+    ["ditto", "#!/bin/sh\ncp -R \"$1\" \"$2\"\n"],
+  ]) {
+    await writeFile(join(bin, name), script);
+    await chmod(join(bin, name), 0o755);
+  }
+
+  git(repo, ["init", "-b", "main"]);
+  git(repo, ["add", "."]);
+  git(repo, ["commit", "-m", "Fork base"]);
+  git(repo, ["tag", "fork-v0.16.0-6"]);
+
+  const runInstall = (extraEnv = {}) => {
+    const env = {
+      ...gitEnv,
+      CARGO_TARGET_DIR: target,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      ...extraEnv,
+    };
+    if (!("MONOCODE_NATIVE_VERSION" in extraEnv)) {
+      delete env.MONOCODE_NATIVE_VERSION;
+    }
+    const res = spawnSync(
+      "bash",
+      [
+        "scripts/install-native-macos.sh",
+        "--skip-build",
+        "--no-pull",
+        "--no-relaunch",
+        "--no-cli",
+        "--dest",
+        dest,
+      ],
+      { cwd: repo, env, encoding: "utf8" },
+    );
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    return res;
+  };
+
+  // Exact tag -> 0.16.0-fork.6, CFBundleVersion 6.
+  runInstall();
+  let plist = await readFile(join(dest, "Contents", "Info.plist"), "utf8");
+  assert.ok(plist.includes("<key>MonocodeNativeVersion</key><string>0.16.0-fork.6</string>"), plist);
+  assert.ok(plist.includes("<key>CFBundleVersion</key><string>6</string>"), plist);
+
+  // Ahead of tag -> 0.16.0-fork.6.dev, CFBundleVersion stays numeric 6.
+  await writeFile(join(repo, "LICENSE"), "stub-v2\n");
+  git(repo, ["add", "LICENSE"]);
+  git(repo, ["commit", "-m", "Ahead of fork tag"]);
+  runInstall();
+  plist = await readFile(join(dest, "Contents", "Info.plist"), "utf8");
+  assert.ok(plist.includes("<key>MonocodeNativeVersion</key><string>0.16.0-fork.6.dev</string>"), plist);
+  assert.ok(plist.includes("<key>CFBundleVersion</key><string>6</string>"), plist);
+
+  // Explicit MONOCODE_NATIVE_VERSION wins over tag derivation.
+  runInstall({ MONOCODE_NATIVE_VERSION: "0.16.0-fork.7" });
+  plist = await readFile(join(dest, "Contents", "Info.plist"), "utf8");
+  assert.ok(plist.includes("<key>MonocodeNativeVersion</key><string>0.16.0-fork.7</string>"), plist);
+  assert.ok(plist.includes("<key>CFBundleVersion</key><string>7</string>"), plist);
+});
+
+

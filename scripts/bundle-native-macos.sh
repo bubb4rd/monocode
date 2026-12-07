@@ -115,7 +115,8 @@ native_build_version="$native_short_version"
 if [[ "$native_version" == *-preview.* ]]; then
   native_build_version="${native_version##*-preview.}"
 elif [[ "$native_version" == *-fork.* ]]; then
-  native_build_version="${native_version##*-fork.}"
+  fork_tail="${native_version##*-fork.}"
+  native_build_version="${fork_tail%%.*}"
 fi
 native_git_commit="${MONOCODE_NATIVE_GIT_SHORT_SHA:-}"
 if [ -z "$native_git_commit" ] && [ -n "${MONOCODE_NATIVE_GIT_SHA:-}" ]; then
