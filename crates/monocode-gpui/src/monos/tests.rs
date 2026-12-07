@@ -914,8 +914,6 @@ fn background_runs_and_child_launches_use_the_model_picked_after_a_switch(cx: &m
             chat.mono_config(Kind::Claude, Some("fable".into()), Default::default(), cx)
                 .unwrap();
             chat.settings.model = Some("fable".into());
-            // Stop the run before triage swaps in a heartbeat model.
-            chat.settings.usage_limit = Some(Default::default());
             chat.mono_config(
                 Kind::Codex,
                 Some("gpt-6.2-astra".into()),
@@ -923,6 +921,9 @@ fn background_runs_and_child_launches_use_the_model_picked_after_a_switch(cx: &m
                 cx,
             )
             .unwrap();
+            // Stop the run before triage swaps in a heartbeat model. Set after
+            // the switch: changing provider clears the old account's limit.
+            chat.settings.usage_limit = Some(Default::default());
         });
         m.start_heartbeat(&s.id, "Check for follow-ups".into(), cx);
     });
