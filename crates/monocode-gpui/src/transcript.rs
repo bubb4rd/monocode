@@ -7,10 +7,12 @@ mod follow_tests;
 pub(crate) mod git_turns;
 mod history;
 pub(crate) use history::{HistoryPager, PreparedHistory};
+mod html;
 mod links;
 mod live_phase;
 mod mascot;
 mod measurements;
+mod media;
 mod mono_divider;
 mod outline;
 mod perf_scroll;
@@ -664,6 +666,7 @@ pub(crate) struct TranscriptView {
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
+    inline_media: media::InlineMediaStore,
     /// Visual ids the answers place in their prose.
     placed: HashSet<String>,
     /// Placed visuals by id: their message's start and document.
@@ -2500,6 +2503,7 @@ impl TranscriptView {
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
+            inline_media: media::InlineMediaStore::default(),
             placed: HashSet::new(),
             published: HashMap::new(),
             history_position: None,
@@ -2838,6 +2842,7 @@ impl TranscriptView {
             self.rebuild(start.min(self.source.len() - 1), cx);
         }
         self.visible = visible;
+        self.inline_media.sync_visibility(visible, cx);
         if visible {
             cx.notify();
         }
@@ -4628,6 +4633,7 @@ impl TranscriptView {
                 div()
                     .id(("code-scroll", ix))
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .w_full()
                     .py(px(10.))
                     .pr_2()
@@ -5229,10 +5235,12 @@ impl TranscriptView {
                     self.code(fence.clone(), lines.clone(), ix, cx)
                 } else if let Part::Visual { id, caption } = &md.part {
                     self.placed_visual(id, caption, cx)
+                } else if let Part::Media { src, alt, title } = &md.part {
+                    self.inline_media(row.key, src, alt, title.as_deref(), window, cx)
                 } else {
                     markdown::body_selected(
                         md,
-                        format!("md-{ix}").into(),
+                        format!("md-{}-{}", row.key.0, row.key.1).into(),
                         if reasoning {
                             markdown::Tone::Reasoning
                         } else if row.work {
@@ -6002,6 +6010,10 @@ impl Render for TranscriptView {
         self.markdown_cache
             .begin_frame(&self.file_link_base, &self.search_match);
         self.begin_measurements(window, cx);
+        crate::native_view_gate::set_transcript_obscured(self.links.open.is_some());
+        if crate::native_view_gate::is_obscured() {
+            self.inline_media.hide_native_for_overlay(cx);
+        }
         if !self.scroll_bound {
             self.scroll_bound = true;
             self.list
@@ -6009,6 +6021,7 @@ impl Render for TranscriptView {
                 // Read the final scroll geometry in our trailing layout probe.
                 .set_scroll_handler(cx.listener(|this, _, _, cx| {
                     this.selection.clear();
+                    this.inline_media.note_scroll(cx);
                     this.history_requested =
                         this.history_start > 0 || this.history_before.is_some();
                     cx.notify()

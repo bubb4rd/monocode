@@ -2551,6 +2551,8 @@ html:not(.theme-light) .markdown-code-token {
   border: 0;
   border-radius: 0;
   background: transparent;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
 }
 
 .agent-markdown [data-streamdown="table"] > :not(:last-child),

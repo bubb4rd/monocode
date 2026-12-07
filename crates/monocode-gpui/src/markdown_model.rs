@@ -64,6 +64,13 @@ pub(crate) enum Block {
         id: String,
         caption: String,
     },
+    /// Inline image, SVG, video, or HTML visualization resolved from a local,
+    /// remote, or `data:image/...` source.
+    Media {
+        src: String,
+        alt: String,
+        title: Option<String>,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TopBlock {
@@ -494,9 +501,7 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                         out.push(visual);
                         continue;
                     }
-                    out.push(Block::Paragraph {
-                        runs: inlines(events, TagEnd::Paragraph),
-                    })
+                    out.extend(paragraph_blocks(events));
                 }
                 Tag::Heading { level, .. } => {
                     let number = match level {
@@ -681,6 +686,139 @@ fn placed_visual(events: &mut Events<'_>) -> Option<Block> {
     }
     Some(Block::Visual { id, caption })
 }
+
+/// Consume a paragraph into one or more blocks, splitting out supported inline
+/// media embeds (`![alt](path)` / `data:image/...`), promoting standalone local
+/// media/HTML links (`[label](./chart.png)`), and handling unescaped spaces in
+/// standalone local media paths (`![alt](./my folder/chart.png)`).
+fn paragraph_blocks(events: &mut Events<'_>) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut runs = Vec::new();
+    let mut saw_media = false;
+
+    while let Some(event) = events.next() {
+        match event {
+            Event::End(TagEnd::Paragraph) => break,
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                let mut alt = String::new();
+                for inner in events.by_ref() {
+                    match inner {
+                        Event::End(TagEnd::Image) => break,
+                        Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                        Event::SoftBreak => alt.push(' '),
+                        Event::HardBreak => alt.push('\n'),
+                        _ => {}
+                    }
+                }
+                let src = dest_url.into_string();
+                let title = (!title.is_empty()).then(|| title.into_string());
+                if monocode_core::inline_media::is_inline_media_dest(&src) {
+                    flush_paragraph_runs(&mut blocks, &mut runs);
+                    blocks.push(Block::Media { src, alt, title });
+                    saw_media = true;
+                } else if !alt.is_empty() {
+                    runs.push(InlineRun {
+                        text: alt,
+                        style: InlineStyle::default(),
+                    });
+                }
+            }
+            Event::Start(tag) => inline_span(events, tag, InlineStyle::default(), &mut runs),
+            event => append_run(&mut runs, event, InlineStyle::default()),
+        }
+    }
+
+    if !saw_media {
+        if let Some(media) = standalone_link_media(&runs) {
+            return vec![media];
+        }
+        if let Some(media) = standalone_spaced_media(&runs) {
+            return vec![media];
+        }
+        blocks.push(Block::Paragraph { runs });
+    } else {
+        flush_paragraph_runs(&mut blocks, &mut runs);
+    }
+    blocks
+}
+
+fn flush_paragraph_runs(blocks: &mut Vec<Block>, runs: &mut Vec<InlineRun>) {
+    let pending = std::mem::take(runs);
+    if pending.iter().any(|run| !run.text.trim().is_empty()) {
+        blocks.push(Block::Paragraph { runs: pending });
+    }
+}
+
+/// Promote a paragraph consisting solely of one local media/HTML link
+/// (`[Sales Chart](./out.png)`) into a `Block::Media`.
+fn standalone_link_media(runs: &[InlineRun]) -> Option<Block> {
+    let mut dest: Option<&str> = None;
+    let mut alt = String::new();
+    for run in runs {
+        if run.text.trim().is_empty() && run.style.link.is_none() {
+            continue;
+        }
+        let link = run.style.link.as_deref()?;
+        if let Some(existing) = dest {
+            if existing != link {
+                return None;
+            }
+        } else {
+            dest = Some(link);
+        }
+        alt.push_str(&run.text);
+    }
+    let src = dest?;
+    if !monocode_core::inline_media::is_inline_media_dest(src) {
+        return None;
+    }
+    Some(Block::Media {
+        src: src.to_owned(),
+        alt: alt.trim().to_owned(),
+        title: None,
+    })
+}
+
+/// CommonMark rejects unescaped spaces inside `![alt](my folder/img.png)` unless
+/// wrapped in `<...>`. Recognize standalone single-line local media embeds with
+/// unescaped spaces so agent output renders cleanly without mangling prose.
+fn standalone_spaced_media(runs: &[InlineRun]) -> Option<Block> {
+    if runs
+        .iter()
+        .any(|run| run.style.code || run.style.link.is_some() || run.style.math)
+    {
+        return None;
+    }
+    let combined: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let trimmed = combined.trim();
+    if trimmed.contains('\n') || !trimmed.ends_with(')') {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("![")
+        .or_else(|| trimmed.strip_prefix('['))?;
+    let close_bracket = rest.find("](")?;
+    let alt = &rest[..close_bracket];
+    if alt.contains('[') || alt.contains(']') {
+        return None;
+    }
+    let dest = &rest[close_bracket + 2..rest.len() - 1];
+    let dest = dest.trim();
+    if dest.is_empty() || !dest.contains(' ') {
+        return None;
+    }
+    if !monocode_core::inline_media::is_inline_media_dest(dest) {
+        return None;
+    }
+    Some(Block::Media {
+        src: dest.to_owned(),
+        alt: alt.to_owned(),
+        title: None,
+    })
+}
+
 fn inlines(events: &mut Events<'_>, end: TagEnd) -> Vec<InlineRun> {
     let mut out = Vec::new();
     while let Some(event) = events.next() {
@@ -757,6 +895,105 @@ mod note_break_tests {
             panic!("expected code")
         };
         assert_eq!(code, "one\ntwo\n");
+    }
+
+    #[test]
+    fn parses_inline_media_visuals_mixed_prose_spaced_paths_and_standalone_links() {
+        // Standalone local image and HTML file become Block::Media.
+        let tree = parse_full("![Revenue](./charts/rev.png \"Q4\")\n\n![Dashboard](./viz.html)");
+        assert_eq!(
+            tree.blocks[0].block,
+            Block::Media {
+                src: "./charts/rev.png".into(),
+                alt: "Revenue".into(),
+                title: Some("Q4".into()),
+            }
+        );
+        assert_eq!(
+            tree.blocks[1].block,
+            Block::Media {
+                src: "./viz.html".into(),
+                alt: "Dashboard".into(),
+                title: None,
+            }
+        );
+
+        // Native visual: embeds remain Block::Visual.
+        let visual = parse_full("![Latency](visual:lat-1)");
+        assert_eq!(
+            visual.blocks[0].block,
+            Block::Visual {
+                id: "lat-1".into(),
+                caption: "Latency".into(),
+            }
+        );
+
+        // Mixed prose + image splits cleanly without dropping either.
+        let mixed = parse_full("Here is the chart: ![Plot](./plot.svg) as requested.");
+        assert_eq!(mixed.blocks.len(), 3);
+        assert!(matches!(mixed.blocks[0].block, Block::Paragraph { .. }));
+        assert_eq!(
+            mixed.blocks[1].block,
+            Block::Media {
+                src: "./plot.svg".into(),
+                alt: "Plot".into(),
+                title: None,
+            }
+        );
+        assert!(matches!(mixed.blocks[2].block, Block::Paragraph { .. }));
+
+        // Spaced local paths work both with `<...>` and unescaped spaces.
+        let angled = parse_full("![Report](<./my charts/Q4 report.png>)");
+        assert_eq!(
+            angled.blocks[0].block,
+            Block::Media {
+                src: "./my charts/Q4 report.png".into(),
+                alt: "Report".into(),
+                title: None,
+            }
+        );
+        let unescaped = parse_full("![Report](./my charts/Q4 report.html)");
+        assert_eq!(
+            unescaped.blocks[0].block,
+            Block::Media {
+                src: "./my charts/Q4 report.html".into(),
+                alt: "Report".into(),
+                title: None,
+            }
+        );
+
+        // Standalone local media link promotes; inline prose link stays Paragraph.
+        let standalone_link = parse_full("[Open Chart](./out.png)");
+        assert_eq!(
+            standalone_link.blocks[0].block,
+            Block::Media {
+                src: "./out.png".into(),
+                alt: "Open Chart".into(),
+                title: None,
+            }
+        );
+        let inline_link = parse_full("See [the chart](./out.png) for details.");
+        assert!(matches!(
+            inline_link.blocks[0].block,
+            Block::Paragraph { .. }
+        ));
+
+        // Remote HTTP images stay alt text (never auto-fetched).
+        let remote_http = parse_full("![Remote](https://example.com/pic.png)");
+        assert!(matches!(
+            remote_http.blocks[0].block,
+            Block::Paragraph { .. }
+        ));
+
+        // Streaming incomplete image syntax does not emit Block::Media.
+        let repaired = mend_stream("Intro\n\n![Chart](./my charts/out.pn");
+        let streaming_tree = parse_full(&repaired);
+        assert!(
+            !streaming_tree
+                .blocks
+                .iter()
+                .any(|b| matches!(b.block, Block::Media { .. }))
+        );
     }
 }
 

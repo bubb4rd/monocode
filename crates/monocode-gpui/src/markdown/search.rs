@@ -26,6 +26,19 @@ pub(crate) fn row_text(row: &MarkdownRow) -> String {
         Part::Math(text) => text.clone(),
         Part::Mermaid { fence } => fence.code.to_string(),
         Part::Visual { caption, .. } => caption.clone(),
+        Part::Media { src, alt, title } => {
+            let mut parts = Vec::new();
+            if !alt.is_empty() {
+                parts.push(alt.as_str());
+            }
+            if let Some(title) = title.as_deref().filter(|t| !t.is_empty()) {
+                parts.push(title);
+            }
+            if parts.is_empty() && !src.starts_with("data:") {
+                parts.push(src.as_str());
+            }
+            parts.join(" ")
+        }
         Part::Rule => String::new(),
     }
 }

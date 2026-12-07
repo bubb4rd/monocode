@@ -3401,11 +3401,20 @@ impl Interactivity {
                         }
                         _ => Pixels::ZERO,
                     };
-                    if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
-                        if delta_x.abs() > delta_y.abs() {
-                            delta_y = Pixels::ZERO;
-                        } else {
-                            delta_x = Pixels::ZERO;
+                    if !allow_concurrent_scroll {
+                        if !delta_x.is_zero() && !delta_y.is_zero() {
+                            if delta_x.abs() > delta_y.abs() {
+                                delta_y = Pixels::ZERO;
+                            } else {
+                                delta_x = Pixels::ZERO;
+                            }
+                        } else if restrict_scroll_to_axis {
+                            if !delta_x.is_zero() && delta.y.abs() > delta.x.abs() {
+                                delta_x = Pixels::ZERO;
+                            }
+                            if !delta_y.is_zero() && delta.x.abs() > delta.y.abs() {
+                                delta_y = Pixels::ZERO;
+                            }
                         }
                     }
                     scroll_offset.y += delta_y;
