@@ -573,6 +573,12 @@ impl Protocol {
                             )
                             .into();
                         }
+                        params["developerInstructions"] = format!(
+                            "{}\n\n{}",
+                            params["developerInstructions"].as_str().unwrap_or_default(),
+                            crate::inline_media::AGENT_INSTRUCTIONS
+                        )
+                        .into();
                         if self.request.settings.text_only {
                             params["ephemeral"] = true.into();
                             params["developerInstructions"] = "Answer the supplied text request directly. Do not call tools or inspect the workspace.".into();
@@ -1533,6 +1539,9 @@ fn run_operation(
                 allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS);
             }
             let mut system = Vec::new();
+            if !settings.text_only {
+                system.push(crate::inline_media::AGENT_INSTRUCTIONS.to_owned());
+            }
             if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
                 system.push(crate::mono::instructions(&mono.mono, &mono.executable));
             }
