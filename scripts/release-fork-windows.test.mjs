@@ -15,6 +15,7 @@ import {
   extractExistingForkRelease,
   forkManifest,
   forkVersionFromTag,
+  minisignEnv,
 } from "./fork-release-common.mjs";
 import { nativePackageVersion, packageNative } from "./package-native.mjs";
 import { parseArgs } from "./release-fork-windows.mjs";
@@ -120,6 +121,17 @@ test("release-fork-windows parseArgs handles version, tag, merge, and publish fl
   assert.equal(parsed.publish, true);
   assert.equal(parsed.skipBuild, true);
   assert.throws(() => parseArgs(["--unknown-flag"]));
+});
+
+test("minisignEnv defaults TAURI_SIGNING_PRIVATE_KEY_PASSWORD to empty string and preserves explicit passwords", () => {
+  const defaulted = minisignEnv({ PATH: "/usr/bin" });
+  assert.equal(defaulted.CI, "true");
+  assert.equal(defaulted.TAURI_SIGNING_PRIVATE_KEY_PASSWORD, "");
+
+  const explicit = minisignEnv({
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "secret",
+  });
+  assert.equal(explicit.TAURI_SIGNING_PRIVATE_KEY_PASSWORD, "secret");
 });
 
 test(

@@ -158,9 +158,7 @@ async function resolveSigningMaterial(options) {
       ...(hasPrivateEnv
         ? { TAURI_SIGNING_PRIVATE_KEY: options.privateKeyEnv.trim() }
         : {}),
-      ...(options.privateKeyPassword
-        ? { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: options.privateKeyPassword }
-        : {}),
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: options.privateKeyPassword ?? "",
     },
   };
 }

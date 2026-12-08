@@ -216,6 +216,15 @@ export async function pathExists(path) {
   }
 }
 
+export function minisignEnv(env = process.env) {
+  return {
+    ...env,
+    CI: "true",
+    TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+      env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+  };
+}
+
 export function signMinisignFile(file, { keyPath = null, env = process.env } = {}) {
   const args = [
     join(REPO_ROOT, "node_modules/@tauri-apps/cli/tauri.js"),
@@ -227,7 +236,7 @@ export function signMinisignFile(file, { keyPath = null, env = process.env } = {
   }
   args.push(file);
   runCommand(process.execPath, args, {
-    env: { ...env, CI: "true" },
+    env: minisignEnv(env),
   });
 }
 

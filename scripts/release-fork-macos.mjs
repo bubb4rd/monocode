@@ -316,7 +316,12 @@ function signMinisign(file, keyPath) {
     args.push("-p", process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD);
   }
   run(process.execPath, args, {
-    env: { ...process.env, CI: "true" },
+    env: {
+      ...process.env,
+      CI: "true",
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+    },
   });
 }
 
