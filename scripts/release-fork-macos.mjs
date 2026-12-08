@@ -16,106 +16,36 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  DEFAULT_KEY_PATH,
+  DEFAULT_REPO,
+  DEFAULT_TAP_REPO,
+  FORK_CHANNEL,
+  REPO_PATTERN,
+  extractExistingForkRelease,
+  fetchReleaseLatestJson,
+  forkEndpoint,
+  forkManifest,
+  forkReleasesUrl,
+  forkTag,
+  forkVersion,
+  publishGitHubRelease,
+  signForkLatestJson,
+} from "./fork-release-common.mjs";
 import { runStapler } from "./package-native.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-export const DEFAULT_REPO = "bubb4rd/monocode";
-export const DEFAULT_TAP_REPO = "bubb4rd/homebrew-tap";
-export const FORK_CHANNEL = "native-fork";
-export const DEFAULT_KEY_PATH = join(
-  homedir(),
-  ".tauri",
-  "monocode-fork-updater.key",
-);
-
-const ALLOWED_TARGETS = ["darwin-aarch64-app", "darwin-x86_64-app"];
-const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
-export function forkVersion(version) {
-  const match =
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-fork\.(0|[1-9]\d*)$/.exec(
-      String(version ?? ""),
-    );
-  if (!match || match.slice(1).some((n) => Number(n) > 65535)) {
-    throw new Error(
-      `Expected a fork version such as 0.16.0-fork.3, got: ${version ?? "(missing)"}`,
-    );
-  }
-  const base = match.slice(1, 4).join(".");
-  const sequence = match[4];
-  return {
-    version,
-    base,
-    sequence,
-    tag: `fork-v${base}-${sequence}`,
-  };
-}
-
-export function forkTag(version) {
-  return forkVersion(version).tag;
-}
-
-export function forkEndpoint(repo = DEFAULT_REPO) {
-  if (!REPO_PATTERN.test(repo)) {
-    throw new Error(`Invalid GitHub repository slug: ${repo}`);
-  }
-  return `https://github.com/${repo}/releases/latest/download/latest.json`;
-}
-
-export function forkReleasesUrl(repo = DEFAULT_REPO) {
-  if (!REPO_PATTERN.test(repo)) {
-    throw new Error(`Invalid GitHub repository slug: ${repo}`);
-  }
-  return `https://github.com/${repo}/releases`;
-}
-
-export function forkManifest({
-  version,
-  repo = DEFAULT_REPO,
-  artifacts,
-  notes = "",
-}) {
-  const { tag } = forkVersion(version);
-  if (!REPO_PATTERN.test(repo)) {
-    throw new Error(`Invalid GitHub repository slug: ${repo}`);
-  }
-  if (!Array.isArray(artifacts) || artifacts.length === 0) {
-    throw new Error("At least one signed updater artifact is required");
-  }
-  const platforms = {};
-  for (const artifact of artifacts) {
-    if (
-      !artifact?.filename ||
-      basename(artifact.filename) !== artifact.filename ||
-      artifact.filename.includes("\\")
-    ) {
-      throw new Error("An artifact must be a plain filename");
-    }
-    if (!artifact.target) continue;
-    if (!ALLOWED_TARGETS.includes(artifact.target) || platforms[artifact.target]) {
-      throw new Error(
-        `Duplicate or unsupported macOS fork target: ${artifact.target}`,
-      );
-    }
-    if (!artifact.signature?.trim()) {
-      throw new Error(`Missing Minisign signature for ${artifact.target}`);
-    }
-    platforms[artifact.target] = {
-      url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(artifact.filename)}`,
-      signature: artifact.signature.trim(),
-    };
-  }
-  if (Object.keys(platforms).length === 0) {
-    throw new Error("No signed updater platform targets found in artifacts");
-  }
-  return {
-    app_id: "dev.usemono.gpui",
-    channel: FORK_CHANNEL,
-    version,
-    notes,
-    platforms,
-  };
-}
+export {
+  DEFAULT_KEY_PATH,
+  DEFAULT_REPO,
+  DEFAULT_TAP_REPO,
+  FORK_CHANNEL,
+  forkEndpoint,
+  forkManifest,
+  forkReleasesUrl,
+  forkTag,
+  forkVersion,
+};
 
 export function renderHomebrewCask({
   version,
@@ -429,63 +359,6 @@ async function submitNotarization(file, stapleTarget, options) {
   }
 }
 
-function publishGitHubRelease({
-  version,
-  tag,
-  repo,
-  files,
-  notesFile,
-}) {
-  const check = spawnSync(
-    "gh",
-    ["release", "view", tag, "--repo", repo],
-    { cwd: root, stdio: "ignore" },
-  );
-  if (check.status === 0) {
-    run("gh", [
-      "release",
-      "upload",
-      tag,
-      ...files,
-      "--repo",
-      repo,
-      "--clobber",
-    ]);
-    const editArgs = [
-      "release",
-      "edit",
-      tag,
-      "--repo",
-      repo,
-      "--title",
-      `Monocode Native ${version}`,
-      "--draft=false",
-      "--prerelease=false",
-      "--latest",
-    ];
-    if (notesFile) editArgs.push("--notes-file", notesFile);
-    run("gh", editArgs);
-  } else {
-    const createArgs = [
-      "release",
-      "create",
-      tag,
-      ...files,
-      "--repo",
-      repo,
-      "--title",
-      `Monocode Native ${version}`,
-      "--latest",
-    ];
-    if (notesFile) {
-      createArgs.push("--notes-file", notesFile);
-    } else {
-      createArgs.push("--generate-notes");
-    }
-    run("gh", createArgs);
-  }
-}
-
 function publishHomebrewTap({ version, tapRepo, caskContent }) {
   const path = "Casks/monocode-native.rb";
   const existing = spawnSync(
@@ -718,22 +591,43 @@ export async function runRelease(options) {
       2,
     ),
   );
+  let existingPlatforms = {};
+  let mergedNotes = notes;
+  if (options.publish) {
+    const existingFeed = await fetchReleaseLatestJson({
+      tag,
+      repo: options.repo,
+    });
+    if (existingFeed) {
+      const existing = extractExistingForkRelease(existingFeed, { version });
+      existingPlatforms = existing.platforms;
+      if (!mergedNotes && existing.notes) {
+        mergedNotes = existing.notes;
+      }
+      const preserved = Object.keys(existingPlatforms).filter(
+        (t) => t !== "darwin-aarch64-app",
+      );
+      if (preserved.length > 0) {
+        console.log(
+          `  Preserving existing release targets in latest.json: ${preserved.join(", ")}`,
+        );
+      }
+    }
+  }
   const manifest = forkManifest({
     version,
     repo: options.repo,
     artifacts,
-    notes,
+    notes: mergedNotes,
+    existingPlatforms,
   });
-  const payload = Buffer.from(JSON.stringify(manifest));
-  const payloadPath = join(work, "native-manifest.payload");
-  await writeFile(payloadPath, payload);
-  signMinisign(payloadPath, options.keyPath);
-  const feedSignature = (await readFile(`${payloadPath}.sig`, "utf8")).trim();
   const latestPath = join(out, "latest.json");
-  await writeFile(
-    latestPath,
-    JSON.stringify({ payload: payload.toString("base64"), signature: feedSignature }),
-  );
+  await signForkLatestJson({
+    manifest,
+    workDir: work,
+    outPath: latestPath,
+    keyPath: options.keyPath,
+  });
 
   console.log(`\n[6/7] Verifying signed feed and tarball with monocode-core client verifier...`);
   run(

@@ -4,8 +4,9 @@ use crate::{
     theme::*,
 };
 use gpui::{App, Context, Entity, EventEmitter, Global, Role, div, prelude::*, px};
-use monocode_core::app_update::{self, Config, Installation, Installed, Update};
+use monocode_core::app_update::{self, Config, Installation, Installed, PackageKind, Update};
 use std::{
+    ffi::OsString,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -206,28 +207,66 @@ fn detect_local_git_config() -> Option<LocalGitConfig> {
     })
 }
 
-fn augmented_path() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut parts: Vec<String> = current
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
-    for extra in [
-        if home.is_empty() {
-            String::new()
+fn merge_path_entries(
+    mut parts: Vec<PathBuf>,
+    extras: &[PathBuf],
+    case_insensitive: bool,
+) -> Vec<PathBuf> {
+    for extra in extras {
+        if extra.as_os_str().is_empty() {
+            continue;
+        }
+        let exists = if case_insensitive {
+            let needle = extra.to_string_lossy().to_ascii_lowercase();
+            parts
+                .iter()
+                .any(|p| p.to_string_lossy().to_ascii_lowercase() == needle)
         } else {
-            format!("{home}/.cargo/bin")
-        },
-        "/opt/homebrew/bin".to_owned(),
-        "/usr/local/bin".to_owned(),
-    ] {
-        if !extra.is_empty() && !parts.iter().any(|p| p == &extra) {
-            parts.push(extra);
+            parts.iter().any(|p| p == extra)
+        };
+        if !exists {
+            parts.push(extra.clone());
         }
     }
-    parts.join(":")
+    parts
+}
+
+fn augmented_path() -> OsString {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let existing: Vec<PathBuf> = std::env::split_paths(&current)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    let mut extras = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            extras.push(PathBuf::from(profile).join(".cargo").join("bin"));
+        }
+        if let Some(program_files) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+            let pf = PathBuf::from(program_files);
+            extras.push(pf.join("Git").join("cmd"));
+            extras.push(pf.join("Git").join("bin"));
+            extras.push(pf.join("PowerShell").join("7"));
+        }
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            extras.push(
+                PathBuf::from(local_app_data)
+                    .join("Programs")
+                    .join("Git")
+                    .join("cmd"),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            extras.push(PathBuf::from(home).join(".cargo/bin"));
+        }
+        extras.push(PathBuf::from("/opt/homebrew/bin"));
+        extras.push(PathBuf::from("/usr/local/bin"));
+    }
+    let merged = merge_path_entries(existing, &extras, cfg!(windows));
+    std::env::join_paths(merged).unwrap_or(current)
 }
 
 fn git_command(repo_root: &Path) -> Command {
@@ -325,43 +364,51 @@ fn check_local_git(config: &LocalGitConfig) -> Result<Option<LocalGitUpdate>, St
     Ok(None)
 }
 
-#[cfg(target_os = "macos")]
-fn install_local_git(
-    config: &LocalGitConfig,
-    update: &LocalGitUpdate,
-    installation: &Installation,
+fn default_local_git_installation() -> Option<Installation> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Installation {
+            kind: PackageKind::App,
+            path: PathBuf::from("/Applications/Monocode Native.app"),
+        })
+    }
+    #[cfg(windows)]
+    {
+        let local_app_data = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+        Some(Installation {
+            kind: PackageKind::Nsis,
+            path: PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("Monocode Native")
+                .join("monocode-gpui.exe"),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn find_powershell() -> PathBuf {
+    if let Some(pf) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+        let pwsh = PathBuf::from(pf)
+            .join("PowerShell")
+            .join("7")
+            .join("pwsh.exe");
+        if pwsh.is_file() {
+            return pwsh;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn stream_local_install_progress(
+    mut child: std::process::Child,
     gate: &Arc<Mutex<InstallGate>>,
     tx: &async_channel::Sender<Progress>,
-) -> Result<Installed, String> {
-    let script = config.repo_root.join("scripts/install-native-macos.sh");
-    if !script.is_file() {
-        return Err(format!(
-            "Installer script not found at {}",
-            script.display()
-        ));
-    }
-    let pull_flag = if update.from_remote {
-        "--pull"
-    } else {
-        "--no-pull"
-    };
-    let mut child = Command::new("bash")
-        .arg(&script)
-        .arg(pull_flag)
-        .arg("--no-relaunch")
-        .arg("--remote")
-        .arg(&config.remote)
-        .arg("--branch")
-        .arg(&config.branch)
-        .arg("--dest")
-        .arg(&installation.path)
-        .current_dir(&config.repo_root)
-        .env("PATH", augmented_path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to launch local installer: {e}"))?;
-
+) -> Result<(), String> {
     let stderr_handle = child.stderr.take().map(|stderr| {
         std::thread::spawn(move || {
             let mut lines = Vec::new();
@@ -430,13 +477,115 @@ fn install_local_git(
             detail
         });
     }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_local_git(
+    config: &LocalGitConfig,
+    update: &LocalGitUpdate,
+    installation: &Installation,
+    gate: &Arc<Mutex<InstallGate>>,
+    tx: &async_channel::Sender<Progress>,
+) -> Result<Installed, String> {
+    let script = config.repo_root.join("scripts/install-native-macos.sh");
+    if !script.is_file() {
+        return Err(format!(
+            "Installer script not found at {}",
+            script.display()
+        ));
+    }
+    let pull_flag = if update.from_remote {
+        "--pull"
+    } else {
+        "--no-pull"
+    };
+    let child = Command::new("bash")
+        .arg(&script)
+        .arg(pull_flag)
+        .arg("--no-relaunch")
+        .arg("--remote")
+        .arg(&config.remote)
+        .arg("--branch")
+        .arg(&config.branch)
+        .arg("--dest")
+        .arg(&installation.path)
+        .current_dir(&config.repo_root)
+        .env("PATH", augmented_path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to launch local installer: {e}"))?;
+
+    stream_local_install_progress(child, gate, tx)?;
 
     Ok(Installed::Relaunch(
         installation.path.join("Contents/MacOS/monocode-gpui"),
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn install_local_git(
+    config: &LocalGitConfig,
+    update: &LocalGitUpdate,
+    installation: &Installation,
+    gate: &Arc<Mutex<InstallGate>>,
+    tx: &async_channel::Sender<Progress>,
+) -> Result<Installed, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script = config
+        .repo_root
+        .join("scripts")
+        .join("install-native-windows.ps1");
+    if !script.is_file() {
+        return Err(format!(
+            "Installer script not found at {}",
+            script.display()
+        ));
+    }
+    let dest_dir = installation
+        .path
+        .parent()
+        .ok_or("Cannot locate the Windows installation directory")?;
+    let pull_flag = if update.from_remote {
+        "-Pull"
+    } else {
+        "-NoPull"
+    };
+    let child = Command::new(find_powershell())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script)
+        .arg(pull_flag)
+        .arg("-Relaunch")
+        .arg("-DeferSwapPid")
+        .arg(std::process::id().to_string())
+        .arg("-Remote")
+        .arg(&config.remote)
+        .arg("-Branch")
+        .arg(&config.branch)
+        .arg("-Dest")
+        .arg(dest_dir)
+        .current_dir(&config.repo_root)
+        .env("PATH", augmented_path())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to launch Windows local installer: {e}"))?;
+
+    stream_local_install_progress(child, gate, tx)?;
+    Ok(Installed::InstallerStarted)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn install_local_git(
     _config: &LocalGitConfig,
     _update: &LocalGitUpdate,
@@ -603,12 +752,19 @@ impl Updater {
                     installation
                 }
                 Err(error) => {
-                    self.message = Some(error.clone());
-                    cx.emit(Event::Error(format!(
-                        "Couldn’t install the update: {error}"
-                    )));
-                    self.changed(cx);
-                    return;
+                    if matches!(self.backend, Backend::LocalGit(_))
+                        && let Some(fallback) = default_local_git_installation()
+                    {
+                        self.installation = Some(fallback.clone());
+                        fallback
+                    } else {
+                        self.message = Some(error.clone());
+                        cx.emit(Event::Error(format!(
+                            "Couldn’t install the update: {error}"
+                        )));
+                        self.changed(cx);
+                        return;
+                    }
                 }
             },
         };
@@ -926,9 +1082,11 @@ impl Updater {
                 } else if cfg!(debug_assertions) {
                     "Development build — install updates from your checkout or GitHub Releases."
                         .into()
-                } else {
+                } else if cfg!(target_os = "macos") {
                     "Manual build — install packaged updates via Homebrew or GitHub Releases."
                         .into()
+                } else {
+                    "Manual build — install packaged updates from GitHub Releases.".into()
                 };
                 StatusInfo {
                     text,
@@ -1181,7 +1339,7 @@ pub(crate) fn cli_update(relaunch: bool) -> Result<(), String> {
                 "Verifying signature and installing to {}…",
                 installation.path.display()
             );
-            let installed = update.install(download, &installation)?;
+            let installed = update.install_with_relaunch(download, &installation, relaunch)?;
             println!("Updated Monocode Native to {}.", update.version);
             match installed {
                 Installed::Relaunch(executable) => {
@@ -1265,7 +1423,61 @@ pub(crate) fn cli_update(relaunch: bool) -> Result<(), String> {
                 }
                 Ok(())
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
+            {
+                let script = cfg
+                    .repo_root
+                    .join("scripts")
+                    .join("install-native-windows.ps1");
+                if !script.is_file() {
+                    return Err(format!(
+                        "Installer script not found at {}",
+                        script.display()
+                    ));
+                }
+                let installation = Installation::detect()
+                    .ok()
+                    .or_else(default_local_git_installation)
+                    .ok_or(
+                        "Cannot determine Windows installation directory (LOCALAPPDATA unset)",
+                    )?;
+                let dest_dir = installation
+                    .path
+                    .parent()
+                    .ok_or("Cannot locate the Windows installation directory")?;
+                let status = Command::new(find_powershell())
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                    ])
+                    .arg(&script)
+                    .arg(if update.from_remote {
+                        "-Pull"
+                    } else {
+                        "-NoPull"
+                    })
+                    .arg(if relaunch { "-Relaunch" } else { "-NoRelaunch" })
+                    .arg("-DeferSwapPid")
+                    .arg(std::process::id().to_string())
+                    .arg("-Remote")
+                    .arg(&cfg.remote)
+                    .arg("-Branch")
+                    .arg(&cfg.branch)
+                    .arg("-Dest")
+                    .arg(dest_dir)
+                    .current_dir(&cfg.repo_root)
+                    .env("PATH", augmented_path())
+                    .status()
+                    .map_err(|e| format!("Failed to run Windows installer: {e}"))?;
+                if !status.success() {
+                    return Err(format!("Local install failed with status {status}"));
+                }
+                Ok(())
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
             {
                 let _ = relaunch;
                 Err("Run `npm run native:build` in your checkout to install local updates.".into())
@@ -1281,8 +1493,11 @@ pub(crate) fn cli_update(relaunch: bool) -> Result<(), String> {
             } else {
                 println!("This build has no embedded update feed. Download the latest release at:");
                 println!("  {}", releases_url());
-                println!("Or install via Homebrew:");
-                println!("  brew install --cask bubb4rd/tap/monocode-native");
+                #[cfg(target_os = "macos")]
+                {
+                    println!("Or install via Homebrew:");
+                    println!("  brew install --cask bubb4rd/tap/monocode-native");
+                }
             }
             Ok(())
         }
@@ -1543,6 +1758,42 @@ mod tests {
         assert_eq!(
             source_badge_for(&Backend::Disabled, false, false, false),
             None
+        );
+    }
+
+    #[test]
+    fn merge_path_entries_deduplicates_for_windows_and_unix() {
+        let win = merge_path_entries(
+            vec![PathBuf::from(r"C:\Users\Dev\.cargo\bin")],
+            &[
+                PathBuf::from(r"c:\users\dev\.cargo\bin"),
+                PathBuf::from(r"C:\Program Files\Git\cmd"),
+                PathBuf::new(),
+            ],
+            true,
+        );
+        assert_eq!(
+            win,
+            vec![
+                PathBuf::from(r"C:\Users\Dev\.cargo\bin"),
+                PathBuf::from(r"C:\Program Files\Git\cmd"),
+            ]
+        );
+
+        let unix = merge_path_entries(
+            vec![PathBuf::from("/usr/bin")],
+            &[
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/bin"),
+            ],
+            false,
+        );
+        assert_eq!(
+            unix,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/homebrew/bin")
+            ]
         );
     }
 }

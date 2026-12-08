@@ -430,8 +430,17 @@ impl Update {
         download: Download,
         installation: &Installation,
     ) -> Result<Installed, String> {
+        self.install_with_relaunch(download, installation, true)
+    }
+
+    pub fn install_with_relaunch(
+        &self,
+        download: Download,
+        installation: &Installation,
+        relaunch: bool,
+    ) -> Result<Installed, String> {
         // Reverify immediately before installation, including cached downloads.
         self.verify_file(&download.path)?;
-        install::install(self, download, installation)
+        install::install(self, download, installation, relaunch)
     }
 }

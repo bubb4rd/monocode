@@ -12,11 +12,14 @@ on:
       - 'crates/mobile-link/**'
       - 'vendor/gpui-pre*/**'
       - 'scripts/*native*'
+      - 'scripts/*fork*'
+      - 'scripts/*windows*'
       - 'scripts/native-editor/**'
       - 'scripts/native-settings/**'
       - 'package.json'
       - '.github/workflows/native.yml'
       - '.github/workflows/native-release.yml'
+      - '.github/workflows/fork-release-windows.yml'
 
 permissions:
   contents: read
