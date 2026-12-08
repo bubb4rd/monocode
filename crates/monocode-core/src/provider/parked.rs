@@ -1210,7 +1210,9 @@ for line in sys.stdin:
         session = v['params'].get('sessionId', 's')
         send({'id': v['id'], 'result': {'sessionId': session}})
     elif method == 'session/prompt':
-        prompt, mode = v['id'], v['params']['prompt'][0]['text'].split()[0]
+        # A new session's first prompt leads with Monocode's context.
+        text = v['params']['prompt'][0]['text'].split('[User message]\n')[-1]
+        prompt, mode = v['id'], text.split()[0]
         note('prompt ' + mode)
         if mode == 'helper':
             helper(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
