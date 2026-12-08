@@ -50,6 +50,8 @@ pub(super) struct State {
     mode: Option<&'static str>,
     /// Antigravity's last reported model and effort.
     running: Option<(String, Option<String>)>,
+    /// Set by `session/new` until the first prompt carries Monocode's context.
+    fresh: bool,
 }
 
 /// A turn can run for hours; only this long without a frame from the agent
@@ -106,6 +108,24 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// ACP has no system-prompt field, so the rules Claude and Codex get as system
+/// instructions lead the first prompt of each new session instead. Resumed
+/// sessions already hold them; replayed history never renders user text.
+fn acp_context(settings: &Settings) -> Option<String> {
+    if settings.text_only {
+        return None;
+    }
+    let mut rules = vec![crate::inline_media::AGENT_INSTRUCTIONS.to_owned()];
+    rules.extend(crate::visual_bridge::instructions(
+        &settings.environment,
+        false,
+    ));
+    Some(format!(
+        "[Monocode app context: follow these rules for this whole conversation. They are not part of the user's message.]\n\n{}\n\n[User message]\n",
+        rules.join("\n\n")
+    ))
 }
 
 impl Protocol {
@@ -299,6 +319,7 @@ impl Protocol {
         self.acp_new(stdin)
     }
     fn acp_new(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        self.acp.fresh = true;
         let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
         if self.request.kind == Kind::Grok {
             if self.request.settings.access == AccessMode::FullAccess {
@@ -364,10 +385,17 @@ impl Protocol {
                 let event = self.antigravity_running();
                 self.acp.notices.extend(event);
             }
+            let mut prompt = self.request.acp_content()?;
+            if std::mem::take(&mut self.acp.fresh) && !self.probe {
+                if let Some(context) = acp_context(&self.request.settings) {
+                    let text = prompt[0]["text"].as_str().unwrap_or_default();
+                    prompt[0]["text"] = format!("{context}{text}").into();
+                }
+            }
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
-                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content()?}),
+                json!({"sessionId":self.acp.session,"prompt":prompt}),
                 stdin,
             )
         }
@@ -1692,7 +1720,8 @@ mod tests {
             loop {
                 let request = last(&mut out);
                 if request["method"] == "session/prompt" {
-                    assert_eq!(request["params"]["prompt"][0]["text"], "Hello");
+                    let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+                    assert!(text.ends_with("[User message]\nHello"), "{kind:?}: {text}");
                     let live = p.frame(json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}}}),&mut out).unwrap();
                     assert!(live.contains(&Event::Text("Hello".into())));
                     assert_eq!(
@@ -1791,6 +1820,45 @@ mod tests {
         assert!(events.contains(&Event::SessionId("replacement".into())));
         assert_eq!(p.acp.session, "replacement");
         assert_eq!(last(&mut out)["method"], "session/prompt");
+    }
+    fn prompt_text(p: &mut Protocol, out: &mut Vec<u8>) -> String {
+        let mut request = last(out);
+        while request["method"] != "session/prompt" {
+            p.frame(json!({"id":request["id"],"result":{"sessionId":"s"}}), out)
+                .unwrap();
+            request = last(out);
+        }
+        request["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    #[test]
+    fn only_a_new_sessions_first_prompt_carries_monocode_context() {
+        let mut p = protocol(Kind::Antigravity);
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let first = prompt_text(&mut p, &mut out);
+        assert!(first.starts_with("[Monocode app context"));
+        assert!(first.contains("### Inline media"));
+        assert!(first.ends_with("[User message]\nHello"));
+        p.frame(
+            json!({"id":p.acp.prompt,"result":{"stopReason":"end_turn"}}),
+            &mut out,
+        )
+        .unwrap();
+        p.acp_resume_warm(&mut out).unwrap();
+        assert_eq!(prompt_text(&mut p, &mut out), "Hello");
+
+        let mut resumed = protocol(Kind::Antigravity);
+        resumed.request.provider_id = Some("saved".into());
+        resumed.acp_session(&mut out).unwrap();
+        assert_eq!(prompt_text(&mut resumed, &mut out), "Hello");
+
+        let mut text_only = protocol(Kind::Antigravity);
+        text_only.request.settings.text_only = true;
+        text_only.acp_session(&mut out).unwrap();
+        assert_eq!(prompt_text(&mut text_only, &mut out), "Hello");
     }
     #[test]
     fn permissions_use_semantic_kinds_and_never_guess_opaque_allow_options() {
