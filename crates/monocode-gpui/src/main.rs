@@ -184,11 +184,54 @@ fn plist_data_mode(plist: &str) -> Option<bool> {
         _ => None,
     }
 }
+#[cfg(any(windows, test))]
+fn cli_needs_console(args: &[String]) -> bool {
+    let first = args.first().map(String::as_str);
+    if matches!(
+        first,
+        Some(
+            "--version"
+                | "-V"
+                | "version"
+                | "check-update"
+                | "update"
+                | "visual"
+                | "app"
+                | "--help"
+                | "-h"
+        )
+    ) {
+        return true;
+    }
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "--check-data" | "--help" | "-h"))
+}
+
+#[cfg(windows)]
+fn attach_parent_console_if_needed(args: &[String]) {
+    if !cli_needs_console(args) {
+        return;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    // Release Windows builds use windows_subsystem = "windows" to avoid a
+    // console flash when launched as a GUI app. Attach to the parent console
+    // for CLI subcommands; Windows preserves redirected stdout/stderr pipes.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
     if let Some(code) = monocode_core::remote::ssh_askpass::maybe_run() {
         std::process::exit(code);
     }
     let cli_args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    attach_parent_console_if_needed(&cli_args);
     if cli_args
         .first()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
@@ -710,5 +753,21 @@ mod native_tests {
                 });
             })
             .unwrap();
+    }
+
+    #[test]
+    fn cli_needs_console_distinguishes_cli_from_gui_and_mcp() {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert!(cli_needs_console(&s(&["version"])));
+        assert!(cli_needs_console(&s(&["check-update"])));
+        assert!(cli_needs_console(&s(&["update", "--relaunch"])));
+        assert!(cli_needs_console(&s(&["--version"])));
+        assert!(cli_needs_console(&s(&["--check-data"])));
+        assert!(cli_needs_console(&s(&["app", "status"])));
+        assert!(cli_needs_console(&s(&["visual", "check"])));
+        assert!(!cli_needs_console(&s(&[])));
+        assert!(!cli_needs_console(&s(&["--cwd", "C:\\work"])));
+        assert!(!cli_needs_console(&s(&["visual-mcp"])));
+        assert!(!cli_needs_console(&s(&["app-mcp"])));
     }
 }

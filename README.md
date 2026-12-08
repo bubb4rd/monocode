@@ -22,7 +22,7 @@ Install and sign in to at least one supported agent first. See [provider setup](
 | macOS, Apple Silicon | `brew install --cask bubb4rd/tap/monocode-native` or [Latest DMG](https://github.com/bubb4rd/monocode/releases/latest) | `npm run native:install` |
 | macOS, Intel | [Build from source](#monocode-native-preview) | `npm run native:install` |
 | Linux, x86_64 | [Build from source](#monocode-native-preview) | See [Linux setup](docs/install.md) |
-| Windows, x86_64 | [Build from source](#monocode-native-preview) | See [build setup](docs/building.md) |
+| Windows, x86_64 | [Latest NSIS installer](https://github.com/bubb4rd/monocode/releases/latest) *(unsigned; Minisign auto-updates)* | `npm run native:install` |
 
 **macOS (recommended — Homebrew):**
 
@@ -32,7 +32,11 @@ brew install --cask bubb4rd/tap/monocode-native
 
 Or download the latest DMG from [GitHub Releases](https://github.com/bubb4rd/monocode/releases/latest) and drag **Monocode Native** to Applications (Developer ID signed and Apple-notarized).
 
-Packaged macOS releases check for signed updates automatically in **Settings → General → About** (or via the `monocode` CLI):
+**Windows (x64 — unsigned NSIS installer for trusted users):**
+
+Download `MonocodeNative_*_x64-setup.exe` from [GitHub Releases](https://github.com/bubb4rd/monocode/releases/latest) (Windows SmartScreen will prompt once on initial download: **More info → Run anyway**). Installs per-user under `%LOCALAPPDATA%\Programs\Monocode Native`, adds `monocode` to User `PATH`, and verifies subsequent in-app updates with Minisign.
+
+Packaged macOS and Windows releases check for signed updates automatically in **Settings → General → About** (or via the `monocode` CLI):
 
 ```sh
 monocode .                  # open current directory in Monocode Native
@@ -90,10 +94,10 @@ MonoCode database and saves changes there**. Back up your data with the app
 closed before testing, and avoid editing the same conversations in both apps
 at once.
 
-To build or update GPUI from this checkout with Node.js 22+, Rust and Xcode on macOS:
+To build or update GPUI from this checkout with Node.js 22+ and Rust (plus Xcode on macOS):
 
 ```sh
-npm run native:install # pull main, build, install to /Applications, and relaunch
+npm run native:install # pull main, build, install (macOS /Applications or Windows %LOCALAPPDATA%\Programs), and relaunch
 npm run native:dev     # launch with a separate development database
 npm run native:build   # create an optimized app using installed MonoCode data
 ```
