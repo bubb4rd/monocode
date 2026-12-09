@@ -7,7 +7,7 @@
 //! Antigravity meters model groups separately (e.g. "Gemini", "Claude and GPT",
 //! "Gemini 4 Argon"), each with its own 5-hour and/or weekly window.
 
-use super::{FetchError, Snapshot, Window, WindowGroup, now_ms, timestamp};
+use super::{now_ms, timestamp, FetchError, Snapshot, Window, WindowGroup};
 use crate::{
     accounts::{Identity, Profile},
     process,
@@ -81,9 +81,9 @@ fn run_usage_command(binary: &PathBuf, profile: &Profile) -> Result<CommandOutpu
     }
     process::isolate(&mut command);
 
-    let mut child = command.spawn().map_err(|error| {
-        FetchError::failed(format!("Could not run Antigravity CLI: {error}"))
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| FetchError::failed(format!("Could not run Antigravity CLI: {error}")))?;
     let _registration = process::register(child.id());
 
     let stdout_pipe = child.stdout.take().unwrap();
@@ -139,7 +139,9 @@ fn run_usage_command(binary: &PathBuf, profile: &Profile) -> Result<CommandOutpu
     let stdout_bytes = stdout_rx
         .recv_timeout(Duration::from_secs(2))
         .map_err(|_| FetchError::failed("Antigravity usage output was incomplete."))?
-        .map_err(|error| FetchError::failed(format!("Could not read Antigravity output: {error}")))?;
+        .map_err(|error| {
+            FetchError::failed(format!("Could not read Antigravity output: {error}"))
+        })?;
     let stderr_bytes = stderr_rx
         .recv_timeout(Duration::from_secs(2))
         .unwrap_or_default();
@@ -255,7 +257,10 @@ fn classify_failure(output: &CommandOutput, json: Option<&Value>) -> FetchError 
 pub(crate) fn parse_usage(data: &Value, updated_at: i64) -> Result<Snapshot, FetchError> {
     let mut groups = Vec::new();
     for group in data["groups"].as_array().into_iter().flatten() {
-        let Some(raw_name) = group["name"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        let Some(raw_name) = group["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         else {
             continue;
         };
@@ -367,7 +372,9 @@ fn parse_inline_plan(data: &Value) -> Option<String> {
 
 pub(crate) fn format_plan_name(name: Option<&str>, id: Option<&str>) -> Option<String> {
     let raw_name = name.map(str::trim).unwrap_or("");
-    let raw_id = id.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let raw_id = id
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
 
     if !raw_name.is_empty() {
         let lower = raw_name.to_ascii_lowercase();
@@ -382,8 +389,7 @@ pub(crate) fn format_plan_name(name: Option<&str>, id: Option<&str>) -> Option<S
             "gemini ",
             "antigravity ",
         ] {
-            if cleaned.len() >= prefix.len()
-                && cleaned[..prefix.len()].eq_ignore_ascii_case(prefix)
+            if cleaned.len() >= prefix.len() && cleaned[..prefix.len()].eq_ignore_ascii_case(prefix)
             {
                 cleaned = cleaned[prefix.len()..].trim_start().to_owned();
             }
@@ -434,10 +440,7 @@ fn effective_used_percent(window: &Window, now: i64) -> f64 {
     }
 }
 
-pub(super) fn most_constrained_group<'a>(
-    groups: &'a [WindowGroup],
-    now: i64,
-) -> Option<&'a WindowGroup> {
+pub(super) fn most_constrained_group(groups: &[WindowGroup], now: i64) -> Option<&WindowGroup> {
     let mut best: Option<(&WindowGroup, f64)> = None;
     for group in groups {
         let Some(peak) = group
@@ -494,10 +497,7 @@ pub(super) fn match_group_for_model<'a>(
         let Some(desc) = group.description.as_deref() else {
             continue;
         };
-        let list = desc
-            .split_once(':')
-            .map(|(_, rest)| rest)
-            .unwrap_or(desc);
+        let list = desc.split_once(':').map(|(_, rest)| rest).unwrap_or(desc);
         for entry in list.split(',') {
             let entry_tokens = tokenize(entry);
             if all_tokens_present(&model_tokens, &entry_tokens)
@@ -530,7 +530,16 @@ pub(super) fn match_group_for_model<'a>(
     let is_third_party = model_tokens.iter().any(|t| {
         matches!(
             t.as_str(),
-            "claude" | "gpt" | "openai" | "codex" | "o1" | "o3" | "o4" | "sonnet" | "opus" | "haiku"
+            "claude"
+                | "gpt"
+                | "openai"
+                | "codex"
+                | "o1"
+                | "o3"
+                | "o4"
+                | "sonnet"
+                | "opus"
+                | "haiku"
         )
     });
     if is_third_party {
@@ -646,7 +655,9 @@ mod tests {
         let snapshot = parse_usage(&sample_payload(), now).unwrap();
 
         assert_eq!(
-            snapshot.active_group(Some("gemini-4-neon-high"), now).map(|g| g.name.as_str()),
+            snapshot
+                .active_group(Some("gemini-4-neon-high"), now)
+                .map(|g| g.name.as_str()),
             Some("Gemini")
         );
         assert_eq!(
@@ -668,7 +679,9 @@ mod tests {
             Some("Claude and GPT")
         );
         assert_eq!(
-            snapshot.active_group(Some("gpt-5.3"), now).map(|g| g.name.as_str()),
+            snapshot
+                .active_group(Some("gpt-5.3"), now)
+                .map(|g| g.name.as_str()),
             Some("Claude and GPT")
         );
         // No model -> most constrained group.
@@ -711,8 +724,11 @@ mod tests {
             Some("Enterprise")
         );
         assert_eq!(
-            format_plan_name(Some("Gemini Code Assist for individuals"), Some("free-tier"))
-                .as_deref(),
+            format_plan_name(
+                Some("Gemini Code Assist for individuals"),
+                Some("free-tier")
+            )
+            .as_deref(),
             Some("Free")
         );
         assert_eq!(
@@ -751,7 +767,10 @@ mod tests {
     #[ignore = "requires local agy CLI sign-in"]
     fn live_agy_usage_probe_returns_grouped_windows() {
         let snapshot = super::super::fetch(Kind::Antigravity).expect("live agy usage fetch failed");
-        assert!(!snapshot.groups.is_empty(), "expected at least one quota group");
+        assert!(
+            !snapshot.groups.is_empty(),
+            "expected at least one quota group"
+        );
         assert!(!snapshot.windows.is_empty(), "expected primary windows");
         for group in &snapshot.groups {
             assert!(!group.name.is_empty());

@@ -394,7 +394,12 @@ impl Render for AppearanceControls {
                                 .when(self.appearance.logo.is_none(), |d| {
                                     d.hover(|s| s.bg(content(0.08)))
                                 })
-                                .child(project_icon_sized(&self.appearance, &self.project, 36., 24.))
+                                .child(project_icon_sized(
+                                    &self.appearance,
+                                    &self.project,
+                                    36.,
+                                    24.,
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_logo(cx))),
                         )
                         .child(

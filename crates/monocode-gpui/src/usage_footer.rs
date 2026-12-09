@@ -299,7 +299,10 @@ impl UsageFooter {
             monocode_core::accounts::AuthAction::SignIn,
         )
         .is_some()
-            && state.snapshot.as_ref().is_none_or(|s| s.all_windows().is_empty())
+            && state
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| s.all_windows().is_empty())
             && (state.error.as_ref().is_some_and(|e| e.unavailable)
                 || crate::accounts::get(cx).is_some_and(|center| {
                     center
@@ -559,15 +562,14 @@ impl UsageFooter {
                 )
             })
             .when(has_windows, |d| {
-                if has_groups
-                    && let Some(snapshot) = &state.snapshot
-                {
+                if has_groups && let Some(snapshot) = &state.snapshot {
                     let active_name = snapshot
                         .active_group(self.model.as_deref(), now)
                         .map(|g| g.name.as_str());
                     let show_active_pill = snapshot.groups.len() > 1
                         && self.model.as_deref().is_some_and(|m| !m.trim().is_empty());
-                    let mut ordered: Vec<&usage::WindowGroup> = Vec::with_capacity(snapshot.groups.len());
+                    let mut ordered: Vec<&usage::WindowGroup> =
+                        Vec::with_capacity(snapshot.groups.len());
                     if let Some(name) = active_name
                         && let Some(active) = snapshot.groups.iter().find(|g| g.name == name)
                     {
@@ -588,8 +590,8 @@ impl UsageFooter {
                             .flex_col()
                             .gap(px(10.))
                             .children(ordered.into_iter().map(|group| {
-                                let is_active = show_active_pill
-                                    && Some(group.name.as_str()) == active_name;
+                                let is_active =
+                                    show_active_pill && Some(group.name.as_str()) == active_name;
                                 div()
                                     .flex()
                                     .flex_col()
@@ -621,7 +623,9 @@ impl UsageFooter {
                                                 )
                                             }),
                                     )
-                                    .children(group.windows.iter().map(|w| self.window_card(w, now)))
+                                    .children(
+                                        group.windows.iter().map(|w| self.window_card(w, now)),
+                                    )
                             })),
                     )
                 } else {

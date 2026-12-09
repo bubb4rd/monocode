@@ -49,7 +49,11 @@ fn probe_work_dir() -> Option<PathBuf> {
 
 fn fetch_sync() -> AntigravityUsageFetch {
     let Some(binary) = crate::harness::resolve_antigravity() else {
-        return result("unavailable", None, Some("Antigravity CLI not found.".into()));
+        return result(
+            "unavailable",
+            None,
+            Some("Antigravity CLI not found.".into()),
+        );
     };
     if crate::harness::is_legacy_antigravity_par(&binary) {
         return result(
@@ -133,7 +137,11 @@ fn fetch_sync() -> AntigravityUsageFetch {
         let _ = child.wait();
         let _ = stdout_reader.join();
         let _ = stderr_reader.join();
-        return result("error", None, Some("Antigravity usage probe timed out.".into()));
+        return result(
+            "error",
+            None,
+            Some("Antigravity usage probe timed out.".into()),
+        );
     };
 
     let stdout_bytes = match stdout_rx.recv_timeout(Duration::from_secs(2)) {
