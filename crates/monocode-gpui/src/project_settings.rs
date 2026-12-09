@@ -134,6 +134,7 @@ pub(crate) fn project_icon_sized(
             project_logo(path, logo_side, move || {
                 project_icon(&default, &project, side)
             })
+            .when(logo_side >= 28., |img| img.rounded_lg())
             .object_fit(ObjectFit::Contain)
             .flex_shrink_0()
             .into_any_element()
@@ -384,14 +385,16 @@ impl Render for AppearanceControls {
                                 .size(px(36.))
                                 .flex_shrink_0()
                                 .rounded_lg()
-                                .border_1()
-                                .border_color(content(0.1))
-                                .bg(content(0.05))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .hover(|s| s.bg(content(0.1)))
-                                .child(project_icon(&self.appearance, &self.project, 20.))
+                                .when(self.appearance.logo.is_some(), |d| {
+                                    d.hover(|s| s.opacity(0.85))
+                                })
+                                .when(self.appearance.logo.is_none(), |d| {
+                                    d.hover(|s| s.bg(content(0.08)))
+                                })
+                                .child(project_icon_sized(&self.appearance, &self.project, 36., 24.))
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_logo(cx))),
                         )
                         .child(

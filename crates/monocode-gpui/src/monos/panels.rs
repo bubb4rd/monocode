@@ -786,20 +786,25 @@ impl LookEditor {
                             .size(px(36.))
                             .flex_shrink_0()
                             .rounded_lg()
-                            .border_1()
-                            .border_color(content(0.1))
-                            .bg(content(0.05))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .group_hover("choose-mono-photo", |s| s.bg(content(0.1)))
+                            .when(logo.is_some(), |d| {
+                                d.group_hover("choose-mono-photo", |s| s.opacity(0.85))
+                            })
+                            .when(logo.is_none(), |d| {
+                                d.border_1()
+                                    .border_color(content(0.1))
+                                    .bg(content(0.05))
+                                    .group_hover("choose-mono-photo", |s| s.bg(content(0.1)))
+                            })
                             .child(match &logo {
                                 Some(logo) => avatar::portrait(
                                     Some(logo),
                                     &self.mono.mascot,
                                     self.mono.color,
                                     "idle",
-                                    24.,
+                                    36.,
                                     true,
                                 ),
                                 None => icon("image-add", 16.)
@@ -2128,10 +2133,11 @@ impl Monos {
             .child(div().flex().flex_col().items_center().pt_4().pb_6()
                 .child(div().id("mono-look").debug_selector(||"mono-look".into()).role(Role::Button)
                     .aria_label("Change photo, mascot and color").relative().size(px(80.)).flex_shrink_0()
-                    .flex().items_center().justify_center().rounded_2xl().border_1().border_color(content(0.04))
-                    .bg(content(0.04)).hover(|s|s.bg(content(0.08)))
+                    .flex().items_center().justify_center().rounded_2xl()
+                    .when(mono.logo.is_some(),|d|d.hover(|s|s.opacity(0.85)))
+                    .when(mono.logo.is_none(),|d|d.hover(|s|s.bg(content(0.06))))
                     .child(self.settings_anchor.probe())
-                    .child(avatar::mono_avatar(mono, "idle", 48., false))
+                    .child(avatar::mono_avatar(mono, "idle", if mono.logo.is_some() { 80. } else { 64. }, false))
                     .on_click(cx.listener(move |this, _, w, cx|this.open_settings_look(&look,w,cx))))
                 .child(div().id("mono-name-field").debug_selector(||"mono-name-field".into()).mt_3().h(px(32.)).w(px(256.)).max_w_full().px_2().py_1p5()
                     .rounded_md().font_weight(FontWeight::MEDIUM).hover(|s|s.bg(content(0.05))).child(name)))
@@ -2209,8 +2215,8 @@ impl Monos {
                     let group:SharedString=format!("mono-project-{ix}").into();
                     div().id(("mono-project",ix)).group(group.clone()).min_h(px(48.)).flex().items_center().gap_3().px_3().py_2()
                         .when(ix>0,|d|d.border_t_1().border_color(content(0.04)))
-                        .child(div().size(px(32.)).flex_shrink_0().rounded_lg().bg(content(0.05)).flex().items_center().justify_center()
-                            .child(crate::project_settings::project_icon(&appearance,project,16.)))
+                        .child(div().size(px(32.)).flex_shrink_0().rounded_lg().flex().items_center().justify_center()
+                            .child(crate::project_settings::project_icon_sized(&appearance,project,32.,24.)))
                         .child(div().flex_1().min_w_0()
                             .child(div().text_size(px(13.)).line_height(px(20.)).text_color(content(0.9)).truncate().child(label))
                             .child(div().text_size(px(11.)).line_height(px(16.)).text_color(content(0.4)).truncate().child(pretty)))
