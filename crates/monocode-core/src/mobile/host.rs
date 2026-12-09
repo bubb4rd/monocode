@@ -123,8 +123,19 @@ pub struct Status {
     pub keep_awake: bool,
     /// Whether this platform can hold the desktop awake.
     pub keep_awake_supported: bool,
+    /// The most recent request from a paired phone since the app started.
+    pub last_connection: Option<LastConnection>,
     /// Why the service could not start, when it could not.
     pub error: Option<String>,
+}
+
+/// Which phone last reached the desktop, over what kind of network, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastConnection {
+    pub device: String,
+    pub route: super::Route,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// How a phone reaches this desktop when it isn't on the same network, best first.
@@ -401,6 +412,19 @@ impl MobileHost {
             router_address: inner.router_address.clone(),
             keep_awake: inner.config.keep_awake,
             keep_awake_supported: Awake::supported(),
+            last_connection: inner
+                .config
+                .devices
+                .iter()
+                .filter_map(|device| {
+                    let seen = self.gate.last_seen(&device.fingerprint)?;
+                    Some(LastConnection {
+                        device: device.name.clone(),
+                        route: super::Route::of_ip(seen.from),
+                        at: seen.at,
+                    })
+                })
+                .max_by_key(|connection| connection.at),
             error: inner.error.clone(),
         }
     }
@@ -1132,6 +1156,20 @@ mod tests {
         host.enroll(&mut host.inner.lock().unwrap(), &key, &params)
             .unwrap();
         (host, events, phone.fingerprint().unwrap())
+    }
+
+    #[test]
+    fn the_latest_phone_request_shows_which_network_it_came_in_on() {
+        let (host, _events, peer) = paired();
+        assert_eq!(host.status().last_connection, None);
+        host.gate
+            .seen(&peer, "[::ffff:100.90.1.2]:50000".parse().unwrap());
+        let last = host.status().last_connection.unwrap();
+        assert_eq!(last.route, super::super::Route::Tailscale);
+        assert!(last.at + 5 >= now());
+        // A revoked phone is forgotten, not reported.
+        host.gate.remove(&peer);
+        assert_eq!(host.status().last_connection, None);
     }
 
     #[tokio::test]

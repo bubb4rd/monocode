@@ -10,7 +10,8 @@ mod router;
 pub mod watch;
 
 pub use host::{
-    Away, Device, Event, Invite, MobileHost, Push, PushRegistration, Request, Status, WatchStart,
+    Away, Device, Event, Invite, LastConnection, MobileHost, Push, PushRegistration, Request,
+    Status, WatchStart,
 };
 pub use monocode_mobile_link::Address;
 pub use network::{Mesh, Route, TailnetPhone, Tailscale};

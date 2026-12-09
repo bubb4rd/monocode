@@ -169,8 +169,41 @@ fn step(mark: Mark, title: String, detail: String, action: Option<StepAction>) -
     }
 }
 
+/// "2 min ago" for a Unix time `at`, as of `now`.
+pub(super) fn ago(at: u64, now: u64) -> String {
+    match now.saturating_sub(at) {
+        0..60 => "just now".into(),
+        secs @ 60..3600 => format!("{} min ago", secs / 60),
+        secs @ 3600..86_400 => format!("{} h ago", secs / 3600),
+        secs => format!("{} d ago", secs / 86_400),
+    }
+}
+
+/// Proof the setup works: the latest phone request and its network.
+fn last_connection_step(status: &Status) -> Option<Step> {
+    use monocode_core::mobile::Route;
+    let last = status.last_connection.as_ref()?;
+    let how = match last.route {
+        Route::Tailscale => "Through Tailscale",
+        Route::HomeNetwork => "On your home network",
+        _ => "Over the internet",
+    };
+    Some(step(
+        Mark::Done,
+        format!("Last connection from {}", last.device),
+        format!("{how} · {}", ago(last.at, now())),
+        None,
+    ))
+}
+
 /// The Away from home checklist, built from checks rather than advice.
 pub(super) fn away_steps(status: &Status) -> Vec<Step> {
+    let mut steps = setup_steps(status);
+    steps.extend(last_connection_step(status));
+    steps
+}
+
+fn setup_steps(status: &Status) -> Vec<Step> {
     let device = machine();
     let open = cfg!(target_os = "macos").then_some(StepAction::OpenTailscale);
     let add_phone = |detail: String, action| {
@@ -2001,6 +2034,29 @@ mod tests {
         status.tailscale = Tailscale::Running(mesh);
         assert_eq!(titles(&status)[1], (Mark::Done, None));
         assert_eq!(away_steps(&status)[1].title, "iphone is on your tailnet");
+    }
+
+    #[test]
+    fn the_last_connection_shows_its_network_and_how_long_ago() {
+        use monocode_core::mobile::{LastConnection, Route};
+        assert_eq!(ago(1_000, 1_030), "just now");
+        assert_eq!(ago(1_000, 1_000 + 125), "2 min ago");
+        assert_eq!(ago(0, 7_300), "2 h ago");
+        assert_eq!(ago(0, 200_000), "2 d ago");
+        let mut status = Status::default();
+        assert!(
+            away_steps(&status)
+                .iter()
+                .all(|s| !s.title.starts_with("Last"))
+        );
+        status.last_connection = Some(LastConnection {
+            device: "iPhone".into(),
+            route: Route::Tailscale,
+            at: now() - 120,
+        });
+        let last = away_steps(&status).pop().unwrap();
+        assert_eq!(last.title, "Last connection from iPhone");
+        assert_eq!(last.detail, "Through Tailscale · 2 min ago");
     }
 
     #[test]
