@@ -299,6 +299,26 @@ impl Shell {
         .detach();
     }
 
+    pub(super) fn mobile_keep_awake(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(host) = self.mobile.host.clone() else {
+            return;
+        };
+        let work = cx
+            .background_executor()
+            .spawn(async move { host.set_keep_awake(on) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.error = Some(format!("Mobile access: {error}"));
+                }
+                this.sync_settings(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn mobile_invite(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.mobile.host.clone() else {
             return;
