@@ -462,7 +462,7 @@ impl Accounts {
             return;
         }
         let reset = state.snapshot.as_ref().is_some_and(|s| {
-            s.windows.iter().any(|w| {
+            s.all_windows().into_iter().any(|w| {
                 w.resets_at
                     .is_some_and(|at| at > s.updated_at && at <= usage::now_ms())
             })

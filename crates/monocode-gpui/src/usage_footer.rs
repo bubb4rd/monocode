@@ -44,6 +44,7 @@ fn index(kind: Kind) -> usize {
 pub(crate) struct UsageFooter {
     kind: Kind,
     key: Key,
+    model: Option<String>,
     project: String,
     mono: Option<crate::accounts::MonoBadge>,
     session: Option<i64>,
@@ -77,6 +78,9 @@ impl UsageFooter {
     ) {
         let key = Key::new(kind, profile, model);
         let mono_changed = self.mono != mono;
+        let model_owned = model.map(str::to_owned);
+        let model_changed = self.model != model_owned;
+        self.model = model_owned;
         self.project = project;
         self.mono = mono;
         self.session = session;
@@ -89,7 +93,7 @@ impl UsageFooter {
             self.cache[index(kind)] = Default::default();
             self.refresh(false, cx);
             cx.notify();
-        } else if mono_changed {
+        } else if mono_changed || model_changed {
             cx.notify();
         }
     }
@@ -145,6 +149,7 @@ impl UsageFooter {
             }),
             kind,
             key: Key::new(kind, Default::default(), None),
+            model: None,
             project: String::new(),
             mono: None,
             session: None,
@@ -217,7 +222,7 @@ impl UsageFooter {
         let slot = index(self.kind);
         let state = &mut self.cache[slot];
         let reset = state.snapshot.as_ref().is_some_and(|s| {
-            s.windows.iter().any(|w| {
+            s.all_windows().into_iter().any(|w| {
                 w.resets_at
                     .is_some_and(|at| at > s.updated_at && at <= usage::now_ms())
             })
@@ -294,7 +299,7 @@ impl UsageFooter {
             monocode_core::accounts::AuthAction::SignIn,
         )
         .is_some()
-            && state.snapshot.as_ref().is_none_or(|s| s.windows.is_empty())
+            && state.snapshot.as_ref().is_none_or(|s| s.all_windows().is_empty())
             && (state.error.as_ref().is_some_and(|e| e.unavailable)
                 || crate::accounts::get(cx).is_some_and(|center| {
                     center
@@ -417,11 +422,14 @@ impl UsageFooter {
             }
             _ => "Rate-limit details".into(),
         };
-        let windows = state.snapshot.iter().flat_map(|s| &s.windows);
         let has_windows = state
             .snapshot
             .as_ref()
-            .is_some_and(|s| !s.windows.is_empty());
+            .is_some_and(|s| !s.all_windows().is_empty());
+        let has_groups = state
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| !s.groups.is_empty());
         div()
             .id("usage-details-content")
             .role(Role::Dialog)
@@ -431,12 +439,15 @@ impl UsageFooter {
             .on_action(cx.listener(|this, _: &DismissUsage, window, cx| {
                 this.dismiss(window, cx);
             }))
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .text_size(px(11.))
             .text_color(content(1.))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_start()
                     .gap(px(10.))
@@ -547,13 +558,83 @@ impl UsageFooter {
                         })),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(windows.map(|w| self.window_card(w, now))),
-            )
+            .when(has_windows, |d| {
+                if has_groups
+                    && let Some(snapshot) = &state.snapshot
+                {
+                    let active_name = snapshot
+                        .active_group(self.model.as_deref(), now)
+                        .map(|g| g.name.as_str());
+                    let show_active_pill = snapshot.groups.len() > 1
+                        && self.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+                    let mut ordered: Vec<&usage::WindowGroup> = Vec::with_capacity(snapshot.groups.len());
+                    if let Some(name) = active_name
+                        && let Some(active) = snapshot.groups.iter().find(|g| g.name == name)
+                    {
+                        ordered.push(active);
+                    }
+                    for group in &snapshot.groups {
+                        if Some(group.name.as_str()) != active_name {
+                            ordered.push(group);
+                        }
+                    }
+                    d.child(
+                        div()
+                            .id("usage-groups-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .children(ordered.into_iter().map(|group| {
+                                let is_active = show_active_pill
+                                    && Some(group.name.as_str()) == active_name;
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .px_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(content(0.5))
+                                                    .child(group.name.clone()),
+                                            )
+                                            .when(is_active, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(px(5.))
+                                                        .py(px(1.))
+                                                        .rounded_sm()
+                                                        .bg(accent(0.14))
+                                                        .text_size(px(9.))
+                                                        .text_color(accent(0.95))
+                                                        .child("Active"),
+                                                )
+                                            }),
+                                    )
+                                    .children(group.windows.iter().map(|w| self.window_card(w, now)))
+                            })),
+                    )
+                } else {
+                    let windows = state.snapshot.iter().flat_map(|s| &s.windows);
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .children(windows.map(|w| self.window_card(w, now))),
+                    )
+                }
+            })
             .children(
                 state
                     .snapshot
@@ -658,13 +739,18 @@ impl UsageFooter {
         cx.notify();
     }
     fn window_card(&self, w: &usage::Window, now: i64) -> gpui::Div {
-        let used = w.used_percent.clamp(0., 100.);
+        let used = if w.resets_at.is_some_and(|at| at <= now) {
+            0.
+        } else {
+            w.used_percent.clamp(0., 100.)
+        };
         let shown = self.display_percent(used);
         let label = match w.minutes {
-            1_440 => "Daily limit",
-            10_080 => "Weekly limit",
-            43_200 => "Monthly limit",
-            _ => "5-hour limit",
+            300 => "5-hour limit".to_owned(),
+            1_440 => "Daily limit".to_owned(),
+            10_080 => "Weekly limit".to_owned(),
+            43_200 => "Monthly limit".to_owned(),
+            _ => format!("{} limit", w.label()),
         };
         div()
             .rounded_lg()
@@ -831,18 +917,44 @@ impl UsageFooter {
     }
 }
 use crate::accounts::ui::bar_color as usage_color;
+fn accent(alpha: f32) -> gpui::Hsla {
+    let mut color = accent_color();
+    color.a = alpha;
+    color
+}
 impl Render for UsageFooter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.cache[index(self.kind)];
         let now = usage::now_ms();
-        let label = if let Some(snapshot) = &state.snapshot {
-            snapshot
-                .windows
+        let active_group = state
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.active_group(self.model.as_deref(), now));
+        let chip_group_label = state
+            .snapshot
+            .as_ref()
+            .filter(|s| s.groups.len() > 1)
+            .and(active_group)
+            .map(|g| g.name.clone());
+        let chip_windows: &[usage::Window] = state
+            .snapshot
+            .as_ref()
+            .map(|s| s.windows_for_model(self.model.as_deref(), now))
+            .unwrap_or(&[]);
+        let effective_used = |w: &usage::Window| {
+            if w.resets_at.is_some_and(|at| at <= now) {
+                0.
+            } else {
+                w.used_percent.clamp(0., 100.)
+            }
+        };
+        let label = if state.snapshot.is_some() {
+            chip_windows
                 .iter()
                 .map(|w| {
                     format!(
                         "{:.0}% {}",
-                        self.display_percent(w.used_percent),
+                        self.display_percent(effective_used(w)),
                         w.countdown(now)
                     )
                 })
@@ -858,26 +970,29 @@ impl Render for UsageFooter {
         let description = state
             .snapshot
             .as_ref()
-            .map(|s| {
-                s.windows
+            .map(|_| {
+                let parts = chip_windows
                     .iter()
                     .map(|w| {
                         format!(
                             "{} · {}",
-                            self.percent_label(w.used_percent),
+                            self.percent_label(effective_used(w)),
                             w.reset_label(now)
                         )
                     })
                     .collect::<Vec<_>>()
-                    .join(" · ")
+                    .join(" · ");
+                match active_group {
+                    Some(group) => format!("{} · {parts}", group.name),
+                    None => parts,
+                }
             })
             .or_else(|| state.error.as_ref().map(|e| e.message.clone()))
             .unwrap_or_else(|| "Loading usage".into());
         let fetching = state.fetching;
-        let tightest = state
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.windows.iter().map(|w| w.used_percent).reduce(f64::max));
+        let tightest = (!chip_windows.is_empty())
+            .then(|| chip_windows.iter().map(effective_used).reduce(f64::max))
+            .flatten();
         let weak = cx.weak_entity();
         let classic = self.classic;
         div()
@@ -919,6 +1034,15 @@ impl Render for UsageFooter {
                     .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
                     .child(self.anchor.probe())
                     .child(provider_icon(self.kind.id(), 12.))
+                    .when_some(chip_group_label, |d, group| {
+                        d.child(
+                            div()
+                                .max_w(px(110.))
+                                .truncate()
+                                .text_color(content(0.45))
+                                .child(group),
+                        )
+                    })
                     .when_some(tightest, |d, percent| {
                         d.child(
                             div()
@@ -1074,5 +1198,89 @@ mod tests {
         assert!(state.snapshot.is_none());
         state.complete(Ok(Snapshot::default()));
         assert!(state.error.is_none());
+    }
+    #[gpui::test]
+    fn antigravity_model_switch_keeps_cached_snapshot_and_updates_active_group(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(bind);
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::Antigravity, cx))
+            })
+            .unwrap()
+        });
+        let now = usage::now_ms();
+        let snapshot = Snapshot {
+            windows: vec![usage::Window {
+                used_percent: 74.,
+                minutes: 10_080,
+                resets_at: Some(now + 3_600_000),
+            }],
+            groups: vec![
+                usage::WindowGroup {
+                    name: "Gemini".into(),
+                    description: Some("Models within this group: Gemini 4 Neon".into()),
+                    windows: vec![usage::Window {
+                        used_percent: 74.,
+                        minutes: 10_080,
+                        resets_at: Some(now + 3_600_000),
+                    }],
+                },
+                usage::WindowGroup {
+                    name: "Claude and GPT".into(),
+                    description: Some("Models within this group: Claude Opus 5.5".into()),
+                    windows: vec![usage::Window {
+                        used_percent: 11.,
+                        minutes: 10_080,
+                        resets_at: Some(now + 3_600_000),
+                    }],
+                },
+            ],
+            updated_at: now,
+            ..Default::default()
+        };
+        window
+            .update(cx, |footer, _, cx| {
+                let slot = index(Kind::Antigravity);
+                footer.cache[slot].complete(Ok(snapshot));
+                footer.context(
+                    Kind::Antigravity,
+                    Default::default(),
+                    Some("gemini-4-neon-high"),
+                    "/repo".into(),
+                    None,
+                    Some(1),
+                    cx,
+                );
+                assert_eq!(footer.model.as_deref(), Some("gemini-4-neon-high"));
+                assert_eq!(
+                    footer.cache[slot]
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.active_group(footer.model.as_deref(), now))
+                        .map(|g| g.name.as_str()),
+                    Some("Gemini")
+                );
+                // Switching to a Claude model on Antigravity keeps the snapshot without refetching.
+                footer.context(
+                    Kind::Antigravity,
+                    Default::default(),
+                    Some("claude-opus-5-5-high"),
+                    "/repo".into(),
+                    None,
+                    Some(1),
+                    cx,
+                );
+                assert_eq!(
+                    footer.cache[slot]
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.active_group(footer.model.as_deref(), now))
+                        .map(|g| g.name.as_str()),
+                    Some("Claude and GPT")
+                );
+            })
+            .unwrap();
     }
 }
