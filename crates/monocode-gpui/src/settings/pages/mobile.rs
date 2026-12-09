@@ -13,7 +13,7 @@ use gpui::{
     HighlightStyle, MouseButton, Role, SharedString, Stateful, StyledText, Subscription, Task,
     Window, canvas, div, prelude::*, px, relative, rgb,
 };
-use monocode_core::mobile::Status;
+use monocode_core::mobile::{Away, Status, Tailscale};
 use std::{
     collections::HashSet,
     sync::Arc,
@@ -25,6 +25,7 @@ const AMBER: u32 = 0xf59e0b;
 const EMERALD: u32 = 0x10b981;
 /// The public TestFlight invite for the iPhone beta.
 const TESTFLIGHT_URL: &str = "https://testflight.apple.com/join/xdwX38bB";
+const TAILSCALE_DOWNLOAD_URL: &str = "https://tailscale.com/download";
 /// How long Pair phone waits for the desktop to listen and make a code.
 const PAIRING_WAIT: Duration = Duration::from_secs(15);
 /// PairPhoneDialog.tsx's LINEUP: mascots fanning out from the middle,
@@ -104,6 +105,82 @@ pub(super) fn short_fingerprint(fingerprint: &str) -> String {
     } else {
         short
     }
+}
+
+/// What Settings says about reaching this desktop away from home: whether it
+/// is ready, a headline, the one next step, and a download link when needed.
+pub(super) struct AwaySummary {
+    pub ready: bool,
+    pub headline: String,
+    pub detail: String,
+    pub get_tailscale: bool,
+}
+
+pub(super) fn away_summary(status: &Status) -> AwaySummary {
+    let ready = |headline: String, detail: String| AwaySummary {
+        ready: true,
+        headline,
+        detail,
+        get_tailscale: false,
+    };
+    match status.away() {
+        Away::Tailscale(name) => ready(
+            "Ready away from home through Tailscale".into(),
+            format!(
+                "Phones with Tailscale on, signed in to the same account, reach this desktop as {name}."
+            ),
+        ),
+        Away::Remote(address) => ready(
+            format!("Ready away from home at {address}"),
+            "Phones try this address when they aren't on your network.".into(),
+        ),
+        Away::Router(address) => ready(
+            "Ready away from home through your router".into(),
+            format!("Your router opened {address} for phones."),
+        ),
+        Away::LocalOnly => {
+            let (detail, get_tailscale) = match &status.tailscale {
+                // Never suggest installing before the check has answered.
+                Tailscale::Unknown => ("Checking for Tailscale on this desktop…".into(), false),
+                Tailscale::Off => ("Tailscale is installed but off. Open Tailscale and connect, then keep it on on your phone too.".into(), false),
+                Tailscale::NeedsLogin => ("Open Tailscale on this desktop and sign in. Use the same account on your phone.".into(), false),
+                _ if status.behind_nat => ("This network can't open a port for phones. Install Tailscale on this desktop and your phone, signed in to the same account.".into(), true),
+                _ => ("The simplest way to connect from anywhere: install Tailscale on this desktop and your phone, signed in to the same account.".into(), true),
+            };
+            AwaySummary {
+                ready: false,
+                headline: "Works on this network only".into(),
+                detail,
+                get_tailscale,
+            }
+        }
+    }
+}
+
+/// The pairing dialog's one line on whether this code works off Wi-Fi.
+pub(super) fn pairing_reach(status: &Status) -> (bool, String) {
+    match status.away() {
+        Away::Tailscale(_) => (
+            true,
+            "Works away from home through Tailscale, with Tailscale on on your phone.".into(),
+        ),
+        Away::Remote(address) | Away::Router(address) => {
+            (true, format!("Works away from home at {address}."))
+        }
+        Away::LocalOnly => (
+            false,
+            "Works on this Wi-Fi only. Add Tailscale to connect from anywhere.".into(),
+        ),
+    }
+}
+
+fn status_dot(ready: bool) -> impl IntoElement {
+    div()
+        .mt(px(6.))
+        .size(px(7.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(if ready { EMERALD } else { AMBER }))
 }
 
 fn now() -> u64 {
@@ -706,6 +783,8 @@ impl SettingsView {
             .map(|a| format!("{}:{}", a.host, a.port))
             .collect::<Vec<_>>()
             .join(", ");
+        let summary = away_summary(status);
+        let keep_awake = status.keep_awake;
         page.push(
             div()
                 .mt_4()
@@ -713,8 +792,49 @@ impl SettingsView {
                 .flex_col()
                 .gap_3()
                 .child(paragraph(
-                    "On the same Wi-Fi, phones connect without any setup. To reach this desktop from anywhere else, it needs a public address. Keep the desktop awake.".into(),
+                    "On the same Wi-Fi, phones connect without any setup. To reach this desktop from anywhere else, it needs a public address or a tailnet, and it must stay awake.".into(),
                 ))
+                .child(
+                    div()
+                        .id("mobile-away-summary")
+                        .debug_selector(|| "mobile-away-summary".into())
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(content(0.08))
+                        .p_3()
+                        .child(status_dot(summary.ready))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(0.85))
+                                        .child(summary.headline),
+                                )
+                                .child(paragraph(summary.detail.into())),
+                        )
+                        .when(summary.get_tailscale, |d| {
+                            d.child(
+                                secondary_button(
+                                    "mobile-get-tailscale",
+                                    "Get Tailscale",
+                                    false,
+                                    false,
+                                )
+                                .child("Get Tailscale")
+                                .on_click(|_, _, cx| cx.open_url(TAILSCALE_DOWNLOAD_URL)),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .flex()
@@ -736,6 +856,25 @@ impl SettingsView {
                 )
                 .when(!status.router_status.is_empty(), |d| {
                     d.child(paragraph(status.router_status.clone().into()))
+                })
+                .when(status.keep_awake_supported, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(13.))
+                            .text_color(content(0.7))
+                            .child(self.toggle(
+                                "mobile-keep-awake",
+                                "Keep this desktop awake while mobile access is on",
+                                keep_awake,
+                                false,
+                                cx,
+                                |_, on, cx| cx.emit(SettingsEvent::MobileKeepAwake(on)),
+                            ))
+                            .child("Keep this desktop awake while mobile access is on"),
+                    )
                 })
                 .child(
                     div()
@@ -780,7 +919,7 @@ impl SettingsView {
                         ),
                 )
                 .child(paragraph(
-                    "Automatic mapping needs a public IP. Otherwise, forward UDP port 38416 to this desktop or use a VPN address. Set the address before making a pairing code.".into(),
+                    "Automatic mapping needs a public IP. Otherwise, forward UDP port 38416 to this desktop or use a VPN address. A dynamic DNS hostname keeps working when your home IP changes. Set the address before making a pairing code.".into(),
                 ))
                 .child(
                     div()
@@ -834,6 +973,7 @@ impl SettingsView {
         let instructions = format!("{lead}{action}, and scan the code.");
         let bold = lead.len()..lead.len() + action.len();
         let url = invite.url.clone();
+        let reach = self.ctx.mobile.as_ref().map(pairing_reach);
         let code = div()
             .id("mobile-pair-code")
             .debug_selector(|| "mobile-pair-code".into())
@@ -987,7 +1127,22 @@ impl SettingsView {
                     .line_height(px(19.5))
                     .text_color(content(0.45))
                     .child("Can’t scan? Copy the link and open it on your phone. Each code works once."),
-            );
+            )
+            .when_some(reach, |d, (ready, text)| {
+                d.child(
+                    div()
+                        .debug_selector(|| "mobile-pair-reach".into())
+                        .mt_2()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .line_height(px(20.))
+                        .text_color(content(0.55))
+                        .child(status_dot(ready))
+                        .child(div().flex_1().child(text)),
+                )
+            });
         Some(
             div()
                 .id("mobile-pair-overlay")
@@ -1372,7 +1527,8 @@ mod tests {
         let code = visual.debug_bounds("mobile-pair-code").unwrap();
         assert_eq!(overlay.size, size(px(1200.), px(900.)));
         assert_eq!(dialog.size.width, px(560.));
-        assert!(dialog.size.height > px(620.) && dialog.size.height < px(720.));
+        // React's height plus the one-line note on reaching the desktop away from home.
+        assert!(dialog.size.height > px(620.) && dialog.size.height < px(745.));
         assert_eq!(dialog.center(), overlay.center());
         assert_eq!(code.size, size(px(384.), px(384.)));
         assert_eq!(code.center().x, dialog.center().x);
@@ -1434,6 +1590,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn away_from_home_names_the_working_route_or_the_one_next_step() {
+        use monocode_core::mobile::{Address, Mesh};
+        let mut status = Status::default();
+        let summary = away_summary(&status);
+        assert!(!summary.ready && !summary.get_tailscale);
+        assert!(summary.detail.contains("Checking"));
+        assert!(!pairing_reach(&status).0);
+
+        status.tailscale = Tailscale::NotInstalled;
+        assert!(away_summary(&status).get_tailscale);
+
+        status.tailscale = Tailscale::Off;
+        let summary = away_summary(&status);
+        assert!(!summary.ready && !summary.get_tailscale);
+        assert!(summary.detail.contains("installed but off"));
+
+        status.tailscale = Tailscale::NeedsLogin;
+        assert!(away_summary(&status).detail.contains("sign in"));
+
+        status.router_address = Some(Address {
+            host: "198.51.100.7".into(),
+            port: 41000,
+        });
+        assert!(pairing_reach(&status).1.contains("198.51.100.7:41000"));
+
+        status.tailscale = Tailscale::Running(Mesh {
+            name: Some("desk.tail.ts.net".into()),
+            ips: vec!["100.90.1.2".parse().unwrap()],
+        });
+        let summary = away_summary(&status);
+        assert!(summary.ready && summary.detail.contains("desk.tail.ts.net"));
+        assert!(pairing_reach(&status).1.contains("Tailscale"));
     }
 
     #[test]
