@@ -799,6 +799,7 @@ pub(crate) struct MenuAction {
     pub icon: Option<&'static str>,
     pub icon_artwork: Option<&'static str>,
     pub image: Option<&'static str>,
+    pub project_icon: Option<(String, monocode_core::project_appearance::ProjectAppearance)>,
     pub icon_color: Option<Hsla>,
     /// A provider logo shown with `value`, as the model row's harness icon.
     pub value_image: Option<&'static str>,
@@ -841,6 +842,14 @@ impl MenuAction {
     }
     pub(crate) fn image(mut self, provider: &'static str) -> Self {
         self.image = Some(provider);
+        self
+    }
+    pub(crate) fn project_icon(
+        mut self,
+        path: impl Into<String>,
+        appearance: monocode_core::project_appearance::ProjectAppearance,
+    ) -> Self {
+        self.project_icon = Some((path.into(), appearance));
         self
     }
     pub(crate) fn icon_color(mut self, color: Hsla) -> Self {
@@ -1325,7 +1334,11 @@ impl Menu {
                     .map(|d| {
                         if action.description.is_some() {
                             // The 16px line (above) eats 1.5px a side.
-                            d.py(px(4.5))
+                            d.py(px(if action.project_icon.is_some() {
+                                5.
+                            } else {
+                                4.5
+                            }))
                         } else {
                             d.h(px(if in_submenu && self.style == MenuStyle::Settings {
                                 32.
@@ -1373,6 +1386,25 @@ impl Menu {
             })
             .when_some(action.image, |d, provider| {
                 d.child(provider_icon(provider, icon_size))
+            })
+            .when_some(action.project_icon.as_ref(), |d, (path, appearance)| {
+                d.child(
+                    div()
+                        .debug_selector(|| "menu-action-project-icon".into())
+                        .size(px(icon_size))
+                        .flex_shrink_0()
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::project_settings::project_icon_sized(
+                            appearance,
+                            path,
+                            icon_size,
+                            (icon_size - 2.).max(12.),
+                        )),
+                )
             })
             .child(self.row_text(action, style))
             .when_some(action.value.clone(), |d, value| {
@@ -1484,38 +1516,46 @@ impl Menu {
             .into_any()
     }
     fn row_text(&self, action: &MenuAction, style: MenuStyle) -> impl IntoElement {
+        let project = action.project_icon.is_some();
         let title = div()
             .min_w_0()
             .truncate()
-            .when(style == MenuStyle::Access, |d| {
-                d.font_weight(gpui::FontWeight::MEDIUM).line_height(px(20.))
+            .when(style == MenuStyle::Access || project, |d| {
+                d.font_weight(gpui::FontWeight::MEDIUM)
             })
+            .when(style == MenuStyle::Access, |d| d.line_height(px(20.)))
             .when(style == MenuStyle::Composer, |d| d.line_height(px(19.5)))
-            .when(style == MenuStyle::Recent, |d| d.line_height(px(16.)))
+            .when(style == MenuStyle::Recent || project, |d| {
+                d.line_height(px(16.))
+            })
             .child(action.label.clone());
         let hint = action.description.clone().map(|text| {
-            let (alpha, gap) = match style {
-                MenuStyle::Composer | MenuStyle::Recent => (0.45, 0.),
-                MenuStyle::Access => (0.5, 2.),
-                MenuStyle::Group => (0.6, 4.),
-                _ => (0.5, 4.),
+            let (alpha, gap) = if project {
+                (0.4, 1.)
+            } else {
+                match style {
+                    MenuStyle::Composer | MenuStyle::Recent => (0.45, 0.),
+                    MenuStyle::Access => (0.5, 2.),
+                    MenuStyle::Group => (0.6, 4.),
+                    _ => (0.5, 4.),
+                }
             };
             div()
                 .mt(px(gap))
                 .text_size(px(11.))
-                .line_height(px(
-                    if matches!(
-                        style,
-                        MenuStyle::Composer | MenuStyle::Access | MenuStyle::Recent
-                    ) {
-                        16.
-                    } else {
-                        15.
-                    },
-                ))
+                .line_height(px(if project {
+                    14.
+                } else if matches!(
+                    style,
+                    MenuStyle::Composer | MenuStyle::Access | MenuStyle::Recent
+                ) {
+                    16.
+                } else {
+                    15.
+                }))
                 .text_color(content(alpha))
                 .when(
-                    matches!(style, MenuStyle::Composer | MenuStyle::Recent),
+                    project || matches!(style, MenuStyle::Composer | MenuStyle::Recent),
                     |d| d.truncate(),
                 )
                 .child(text)

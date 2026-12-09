@@ -50,7 +50,7 @@ pub(super) struct State {
     mode: Option<&'static str>,
     /// Antigravity's last reported model and effort.
     running: Option<(String, Option<String>)>,
-    /// Set by `session/new` until the first prompt carries Monocode's context.
+    /// Set by `acp_session` until the process's first prompt carries Monocode's context.
     fresh: bool,
 }
 
@@ -111,8 +111,9 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
 }
 
 /// ACP has no system-prompt field, so the rules Claude and Codex get as system
-/// instructions lead the first prompt of each new session instead. Resumed
-/// sessions already hold them; replayed history never renders user text.
+/// instructions lead the first prompt of each new or cold-resumed ACP process
+/// instead. Warm follow-up turns reuse the parked process without repeating
+/// them; replayed history never renders user text.
 fn acp_context(settings: &Settings) -> Option<String> {
     if settings.text_only {
         return None;
@@ -305,6 +306,7 @@ impl Protocol {
         self.acp_send(Stage::Initialize, "initialize", params, stdin)
     }
     fn acp_session(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        self.acp.fresh = true;
         let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
         if let Some(id) = &self.request.provider_id {
             params["sessionId"] = id.clone().into();
@@ -1834,13 +1836,14 @@ mod tests {
             .to_owned()
     }
     #[test]
-    fn only_a_new_sessions_first_prompt_carries_monocode_context() {
+    fn each_cold_acp_process_sends_monocode_context_once_not_on_warm_turns() {
         let mut p = protocol(Kind::Antigravity);
         let mut out = Vec::new();
         p.acp_session(&mut out).unwrap();
         let first = prompt_text(&mut p, &mut out);
         assert!(first.starts_with("[Monocode app context"));
         assert!(first.contains("### Inline media"));
+        assert!(first.contains("separate markdown file"));
         assert!(first.ends_with("[User message]\nHello"));
         p.frame(
             json!({"id":p.acp.prompt,"result":{"stopReason":"end_turn"}}),
@@ -1850,15 +1853,34 @@ mod tests {
         p.acp_resume_warm(&mut out).unwrap();
         assert_eq!(prompt_text(&mut p, &mut out), "Hello");
 
+        // Cold resumes (e.g. after app restart/update) also refresh context once,
+        // then stay silent on warm follow-up turns in the same process.
         let mut resumed = protocol(Kind::Antigravity);
         resumed.request.provider_id = Some("saved".into());
         resumed.acp_session(&mut out).unwrap();
+        let resumed_first = prompt_text(&mut resumed, &mut out);
+        assert!(resumed_first.starts_with("[Monocode app context"));
+        assert!(resumed_first.contains("### Inline media"));
+        assert!(resumed_first.ends_with("[User message]\nHello"));
+        resumed
+            .frame(
+                json!({"id":resumed.acp.prompt,"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        resumed.acp_resume_warm(&mut out).unwrap();
         assert_eq!(prompt_text(&mut resumed, &mut out), "Hello");
 
         let mut text_only = protocol(Kind::Antigravity);
         text_only.request.settings.text_only = true;
         text_only.acp_session(&mut out).unwrap();
         assert_eq!(prompt_text(&mut text_only, &mut out), "Hello");
+
+        let mut resumed_text_only = protocol(Kind::Antigravity);
+        resumed_text_only.request.provider_id = Some("saved".into());
+        resumed_text_only.request.settings.text_only = true;
+        resumed_text_only.acp_session(&mut out).unwrap();
+        assert_eq!(prompt_text(&mut resumed_text_only, &mut out), "Hello");
     }
     #[test]
     fn permissions_use_semantic_kinds_and_never_guess_opaque_allow_options() {

@@ -11,6 +11,7 @@ import {
   FORK_CHANNEL,
   REPO_ROOT,
   extractExistingForkRelease,
+  fetchReleaseBody,
   fetchReleaseLatestJson,
   forkEndpoint,
   forkManifest,
@@ -193,9 +194,25 @@ export async function runWindowsRelease(options) {
     );
   }
 
-  const notes = options.notesFile
+  const shouldMerge = options.mergeRelease ?? options.publish;
+  let notes = options.notesFile
     ? (await readFile(options.notesFile, "utf8")).trim()
     : "";
+  if (!notes && shouldMerge) {
+    const existingFeed = await fetchReleaseLatestJson({
+      tag,
+      repo: options.repo,
+    });
+    if (existingFeed) {
+      const existing = extractExistingForkRelease(existingFeed, { version });
+      if (existing.notes) {
+        notes = existing.notes.trim();
+      }
+    }
+    if (!notes) {
+      notes = fetchReleaseBody({ tag, repo: options.repo });
+    }
+  }
   const gitSha = runCommand("git", ["rev-parse", "HEAD"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
@@ -291,7 +308,6 @@ export async function runWindowsRelease(options) {
   });
   const installerSig = (await readFile(`${installerPath}.sig`, "utf8")).trim();
 
-  const shouldMerge = options.mergeRelease ?? options.publish;
   let existingPlatforms = {};
   let mergedNotes = notes;
   if (shouldMerge) {

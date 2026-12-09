@@ -592,7 +592,7 @@ mod macos_pool {
             self.set_hidden(true);
             unsafe {
                 self.web
-                    .loadHTMLString_baseURL(&NSString::from_str("about:blank"), None);
+                    .loadHTMLString_baseURL(&NSString::from_str(""), None);
             }
             if self.last_parent != 0 {
                 self.clip.removeFromSuperview();

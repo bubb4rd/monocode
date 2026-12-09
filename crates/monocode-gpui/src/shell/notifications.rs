@@ -986,19 +986,69 @@ impl Shell {
 
     pub(super) fn open_whats_new(&mut self, version: String, cx: &mut Context<Self>) {
         let view = cx.new(|_| WhatsNew::new(version.clone()));
+        let needs_remote = view.read(cx).needs_remote_notes();
+        if needs_remote && !cfg!(test) {
+            view.update(cx, |view, cx| view.set_loading(true, cx));
+        }
         let weak = view.downgrade();
         let store = self.store.clone();
+        let fork = monocode_core::app_update::parse_fork_version(&version);
+        let release_version = fork
+            .as_ref()
+            .map(|f| f.release_version())
+            .unwrap_or_else(|| version.clone());
+        let releases_url = crate::notifications::updater::releases_url();
         let work = cx.background_executor().spawn(async move {
-            locked(&store).and_then(|store| store.setting("monocode.nativeReleaseNotes"))
+            let cached = locked(&store)
+                .and_then(|store| store.setting("monocode.nativeReleaseNotes"))
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|notes| {
+                    let stored_version = notes["version"].as_str()?;
+                    if stored_version != version && stored_version != release_version {
+                        return None;
+                    }
+                    let body = notes["body"].as_str()?.trim();
+                    if body.is_empty() {
+                        return None;
+                    }
+                    let date = notes["date"].as_str().map(str::to_owned);
+                    Some((body.to_owned(), date))
+                });
+            if cached.is_some() {
+                return cached;
+            }
+            if !needs_remote || cfg!(test) {
+                return None;
+            }
+            let fork = fork?;
+            let remote =
+                monocode_core::app_update::fetch_github_release_notes(releases_url, &fork.tag())
+                    .ok()
+                    .flatten()?;
+            let _ = locked(&store).and_then(|store| {
+                store.save_setting(
+                    "monocode.nativeReleaseNotes",
+                    &serde_json::json!({
+                        "version": release_version,
+                        "date": remote.date,
+                        "body": remote.body,
+                    })
+                    .to_string(),
+                )
+            });
+            Some((remote.body, remote.date))
         });
         cx.spawn(async move |_, cx| {
-            if let Ok(Some(raw)) = work.await
-                && let Ok(notes) = serde_json::from_str::<serde_json::Value>(&raw)
-                && notes["version"].as_str() == Some(version.as_str())
-                && let Some(body) = notes["body"].as_str()
-            {
-                let _ = weak.update(cx, |view, cx| view.set_release_notes(body, cx));
-            }
+            let resolved = work.await;
+            let _ = weak.update(cx, |view, cx| {
+                if let Some((body, date)) = resolved {
+                    view.set_release_notes(&body, date.as_deref(), cx);
+                } else {
+                    view.set_loading(false, cx);
+                }
+            });
         })
         .detach();
         let events = cx.subscribe(&view, |this, _, _: &WhatsNewEvent, cx| {

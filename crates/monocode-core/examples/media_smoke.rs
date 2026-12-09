@@ -19,6 +19,11 @@ const CASES: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "walkthrough",
+        "Generate 3 tiny 128x128 PNG images (state1.png red, state2.png green, state3.png blue) using only the Python standard library, and show me a visual walkthrough of all 3 states.",
+        true,
+    ),
+    (
         "html",
         "Make a single-file HTML page with a bouncing ball animation, saved as ball.html.",
         true,

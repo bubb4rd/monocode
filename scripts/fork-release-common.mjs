@@ -292,6 +292,28 @@ export async function fetchReleaseLatestJson({ tag, repo }) {
   }
 }
 
+export function fetchReleaseBody({ tag, repo }) {
+  const result = spawnSync(
+    "gh",
+    [
+      "release",
+      "view",
+      tag,
+      "--repo",
+      repo,
+      "--json",
+      "body",
+      "--jq",
+      ".body",
+    ],
+    { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+  );
+  if (result.error || result.status !== 0) {
+    return "";
+  }
+  return (result.stdout ?? "").trim();
+}
+
 export function publishGitHubRelease({
   version,
   tag,

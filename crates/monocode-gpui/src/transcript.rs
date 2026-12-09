@@ -6010,7 +6010,11 @@ impl Render for TranscriptView {
         self.markdown_cache
             .begin_frame(&self.file_link_base, &self.search_match);
         self.begin_measurements(window, cx);
-        crate::native_view_gate::set_transcript_obscured(self.links.open.is_some());
+        if crate::native_view_gate::set_transcript_obscured(self.links.open.is_some())
+            == crate::native_view_gate::GateTransition::Revealed
+        {
+            cx.refresh_windows();
+        }
         if crate::native_view_gate::is_obscured() {
             self.inline_media.hide_native_for_overlay(cx);
         }
