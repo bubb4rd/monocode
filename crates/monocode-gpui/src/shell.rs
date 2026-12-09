@@ -8798,7 +8798,10 @@ impl Render for Shell {
             self.observations
                 .push(cx.observe_window_activation(window, |this, window, cx| {
                     this.window_active = window.is_window_active();
+                    let active = this.window_active || crate::pulse::app_active(cx);
+                    crate::native_view_gate::set_app_active(active);
                     this.refresh_notification_permission();
+                    cx.refresh_windows();
                     cx.notify();
                 }));
             self.start_native_notifications(cx);
@@ -9451,12 +9454,18 @@ impl Render for Shell {
                     || clone_project_modal.is_some()
                     || !notice_modals.is_empty()
                     || folder_picker_popover.is_some()
-                    || accounts_overlay.is_some()
+                    || accounts_overlay
+                        .as_ref()
+                        .is_some_and(|a| a.read(cx).has_modal_auth())
                     || mobile_overlay.is_some()
                     || self.image_lightbox.is_some()
                     || self.html_modal.is_some()
                     || self.sidebar_peek.is_some();
-                crate::native_view_gate::set_shell_obscured(shell_obscured);
+                if crate::native_view_gate::set_shell_obscured(shell_obscured)
+                    == crate::native_view_gate::GateTransition::Revealed
+                {
+                    cx.refresh_windows();
+                }
                 let mut overlays: Vec<AnyElement> = Vec::new();
                 overlays.extend(drag_ghost);
                 overlays.extend(background_modal);
@@ -9525,6 +9534,60 @@ mod tests {
                 assert_eq!(restored.window.bounds(cx).get_bounds().size, dimensions);
             })
             .unwrap();
+    }
+    #[gpui::test]
+    fn shell_render_does_not_obscure_native_views_when_accounts_installed(cx: &mut TestAppContext) {
+        crate::native_view_gate::set_shell_obscured(false);
+        crate::native_view_gate::set_conversation_obscured(false);
+        crate::native_view_gate::set_transcript_obscured(false);
+        crate::native_view_gate::set_app_active(true);
+
+        let (window, _, _) = window(cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        window
+            .update(cx, |shell, window, cx| {
+                // Regression: `accounts::get(cx)` is always `Some` once installed
+                // at startup and must not obscure inline HTML / video cards unless
+                // a modal auth dialog is actually open.
+                assert!(crate::accounts::get(cx).is_some());
+                assert!(!crate::native_view_gate::is_obscured());
+
+                // Opening an overlay modal obscures native views.
+                let modal = cx.new(|cx| {
+                    crate::inline_html::HtmlModal::new(
+                        crate::inline_html::ExpandHtml {
+                            title: "Preview".into(),
+                            html: "<p>ok</p>".into(),
+                            source_path: None,
+                        },
+                        window,
+                        cx,
+                    )
+                });
+                let sub = cx.subscribe(&modal, |this, _, _: &crate::inline_html::HtmlModalClosed, cx| {
+                    this.html_modal = None;
+                    cx.notify();
+                });
+                shell.html_modal = Some((modal, sub));
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(crate::native_view_gate::is_obscured());
+
+        // Closing the modal clears occlusion again.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.html_modal = None;
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert!(!crate::native_view_gate::is_obscured());
     }
     #[gpui::test]
     fn window_state_preserves_fullscreen_when_backend_bounds_report_windowed(

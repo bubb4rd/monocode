@@ -14,6 +14,13 @@ thread_local! {
     static WAS_OBSCURED: Cell<bool> = const { Cell::new(false) };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GateTransition {
+    Unchanged,
+    Obscured,
+    Revealed,
+}
+
 /// Returns `true` whenever any GPUI overlay (menu, modal, popover, lightbox,
 /// picker) is open or the application is inactive.
 pub(crate) fn is_obscured() -> bool {
@@ -23,36 +30,41 @@ pub(crate) fn is_obscured() -> bool {
         || !APP_ACTIVE.with(Cell::get)
 }
 
-pub(crate) fn set_shell_obscured(obscured: bool) {
+pub(crate) fn set_shell_obscured(obscured: bool) -> GateTransition {
     SHELL_OBSCURED.with(|cell| cell.set(obscured));
-    sync_transition();
+    sync_transition()
 }
 
-pub(crate) fn set_conversation_obscured(obscured: bool) {
+pub(crate) fn set_conversation_obscured(obscured: bool) -> GateTransition {
     CONVERSATION_OBSCURED.with(|cell| cell.set(obscured));
-    sync_transition();
+    sync_transition()
 }
 
-pub(crate) fn set_transcript_obscured(obscured: bool) {
+pub(crate) fn set_transcript_obscured(obscured: bool) -> GateTransition {
     TRANSCRIPT_OBSCURED.with(|cell| cell.set(obscured));
-    sync_transition();
+    sync_transition()
 }
 
-pub(crate) fn set_app_active(active: bool) {
+pub(crate) fn set_app_active(active: bool) -> GateTransition {
     let previous = APP_ACTIVE.with(|cell| cell.replace(active));
-    sync_transition();
+    let transition = sync_transition();
     if previous && !active {
         crate::inline_html::suspend_all();
     }
+    transition
 }
 
-fn sync_transition() {
+fn sync_transition() -> GateTransition {
     let obscured = is_obscured();
     let previous = WAS_OBSCURED.with(|cell| cell.replace(obscured));
     if !previous && obscured {
         crate::inline_html::hide_all_for_overlay();
+        GateTransition::Obscured
     } else if previous && !obscured {
         crate::inline_html::restore_overlay_hidden();
+        GateTransition::Revealed
+    } else {
+        GateTransition::Unchanged
     }
 }
 
@@ -247,23 +259,35 @@ mod tests {
         set_transcript_obscured(false);
         set_app_active(true);
         assert!(!is_obscured());
+        assert_eq!(set_shell_obscured(false), GateTransition::Unchanged);
 
-        set_shell_obscured(true);
+        assert_eq!(set_shell_obscured(true), GateTransition::Obscured);
         assert!(is_obscured());
-        set_shell_obscured(false);
+        assert_eq!(set_shell_obscured(true), GateTransition::Unchanged);
+        assert_eq!(set_shell_obscured(false), GateTransition::Revealed);
         assert!(!is_obscured());
 
-        set_conversation_obscured(true);
+        assert_eq!(set_conversation_obscured(true), GateTransition::Obscured);
         assert!(is_obscured());
-        set_conversation_obscured(false);
+        assert_eq!(set_conversation_obscured(false), GateTransition::Revealed);
+        assert!(!is_obscured());
 
-        set_transcript_obscured(true);
+        assert_eq!(set_transcript_obscured(true), GateTransition::Obscured);
         assert!(is_obscured());
-        set_transcript_obscured(false);
+        assert_eq!(set_transcript_obscured(false), GateTransition::Revealed);
+        assert!(!is_obscured());
 
-        set_app_active(false);
+        assert_eq!(set_app_active(false), GateTransition::Obscured);
         assert!(is_obscured());
-        set_app_active(true);
+        assert_eq!(set_app_active(true), GateTransition::Revealed);
+        assert!(!is_obscured());
+
+        // Overlapping gates only reveal once the last obscuring gate clears.
+        assert_eq!(set_shell_obscured(true), GateTransition::Obscured);
+        assert_eq!(set_conversation_obscured(true), GateTransition::Unchanged);
+        assert_eq!(set_shell_obscured(false), GateTransition::Unchanged);
+        assert!(is_obscured());
+        assert_eq!(set_conversation_obscured(false), GateTransition::Revealed);
         assert!(!is_obscured());
     }
 }

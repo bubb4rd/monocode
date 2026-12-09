@@ -134,6 +134,7 @@ pub(crate) struct Conversation {
     /// The composer box the /btw sheet morphs out of, and how visible the
     /// composer is under the sheet.
     btw_home: (AnchorSlot, f32),
+    btw_rendered: bool,
     _btw_observer: Option<Subscription>,
     pub(crate) summary: Session,
     remote_state: remote::State,
@@ -600,6 +601,7 @@ impl Conversation {
             editing_last_turn: Default::default(),
             btw: None,
             btw_home: (AnchorSlot::default(), 1.),
+            btw_rendered: false,
             _btw_observer: None,
             store,
             mono_turn: 0,
@@ -3868,28 +3870,39 @@ impl Render for Conversation {
             ));
         }
         if self.settings.mono.is_some() {
-            crate::native_view_gate::set_conversation_obscured(
+            if crate::native_view_gate::set_conversation_obscured(
                 self.menu.is_some()
                     || self.response_menu.is_some()
                     || self.git_picker.is_some()
                     || self.file_drag
                     || self.mono_ui.models.is_some(),
-            );
+            ) == crate::native_view_gate::GateTransition::Revealed
+            {
+                cx.refresh_windows();
+            }
             return self.render_mono(window, cx);
         }
         if !self.summary.has_messages {
-            crate::native_view_gate::set_conversation_obscured(false);
+            if crate::native_view_gate::set_conversation_obscured(false)
+                == crate::native_view_gate::GateTransition::Revealed
+            {
+                cx.refresh_windows();
+            }
             return self.empty(window, cx);
         }
         let remote_plan = self.remote_plan_reader(cx);
         let conversation_obscured = self.menu.is_some()
             || self.response_menu.is_some()
             || self.git_picker.is_some()
-            || self.btw.is_some()
+            || self.btw.as_ref().is_some_and(|btw| btw.read(cx).is_rendered())
             || self.file_drag
             || !self.questions.is_empty()
             || remote_plan.is_some();
-        crate::native_view_gate::set_conversation_obscured(conversation_obscured);
+        if crate::native_view_gate::set_conversation_obscured(conversation_obscured)
+            == crate::native_view_gate::GateTransition::Revealed
+        {
+            cx.refresh_windows();
+        }
         self.attachment_drop_target("session-chat", cx)
             .relative()
             .capture_action(
