@@ -181,9 +181,13 @@ pub(crate) fn clean_fork_release_notes(raw: &str) -> String {
     }
     let mut kept = Vec::new();
     let mut skipping_footer = false;
+    let mut in_fence = false;
     for line in trimmed.lines() {
         let line_trimmed = line.trim_start();
-        if line_trimmed.starts_with("## ") || line_trimmed.starts_with("### ") {
+        if line_trimmed.starts_with("```") || line_trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && (line_trimmed.starts_with("## ") || line_trimmed.starts_with("### "))
+        {
             skipping_footer = is_packaging_footer_heading(line_trimmed);
         }
         if !skipping_footer {
@@ -371,6 +375,7 @@ impl WhatsNew {
             body.trim().to_owned()
         };
         if cleaned.is_empty() {
+            self.set_loading(false, cx);
             return;
         }
         let is_current_dev =

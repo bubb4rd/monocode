@@ -2830,7 +2830,9 @@ impl Monos {
             .collect();
         let mono = id.to_string();
         let paths = remaining.clone();
-        let home = std::env::var("HOME").ok();
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .filter(|h| !h.is_empty());
         let mut items: Vec<MenuItem> = Vec::new();
         if !remaining.is_empty() {
             items.push(
@@ -2842,11 +2844,28 @@ impl Monos {
             );
             items.push(MenuItem::Separator);
             items.extend(remaining.iter().enumerate().map(|(ix, path)| {
-                let appearance = appearances.get(path).cloned().unwrap_or_default();
+                let appearance = appearances
+                    .get(path)
+                    .cloned()
+                    .or_else(|| {
+                        let key = monocode_core::files::path_key(path);
+                        appearances
+                            .iter()
+                            .find(|(candidate, _)| monocode_core::files::path_key(candidate) == key)
+                            .map(|(_, appearance)| appearance.clone())
+                    })
+                    .unwrap_or_default();
                 let label = appearance.label(path);
                 let pretty = home
                     .as_deref()
-                    .and_then(|h| path.strip_prefix(h).map(|rest| format!("~{rest}")))
+                    .and_then(|h| std::path::Path::new(path).strip_prefix(h).ok())
+                    .map(|rest| {
+                        if rest.as_os_str().is_empty() {
+                            "~".to_owned()
+                        } else {
+                            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+                        }
+                    })
                     .unwrap_or_else(|| path.clone());
                 MenuAction::new(format!("project:{ix}"), label)
                     .description(pretty)
@@ -2904,10 +2923,10 @@ impl Monos {
     ) {
         let mut changed = false;
         if let Some(m) = self.roster.get_mut(id) {
-            let before = m.projects.len();
+            let before = m.projects.clone();
             m.projects.extend(paths);
             m.normalize();
-            changed = m.projects.len() != before;
+            changed = m.projects != before;
         }
         if changed {
             self.configure_chat(id, cx);

@@ -466,7 +466,11 @@ impl ForkVersion {
 pub fn parse_fork_version(version: &str) -> Option<ForkVersion> {
     let trimmed = version.trim();
     let (base, tail) = trimmed.split_once("-fork.")?;
-    if base.is_empty() || !base.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) {
+    if base.is_empty()
+        || !base
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
     let (seq_str, dev) = match tail.strip_suffix(".dev") {
@@ -494,8 +498,12 @@ pub fn github_repo_from_releases_url(releases_url: &str) -> Option<String> {
     let mut segments = url.path_segments()?.filter(|s| !s.is_empty());
     let owner = segments.next()?;
     let repo = segments.next()?;
+    if segments.next() != Some("releases") {
+        return None;
+    }
     let valid = |s: &str| {
         !s.is_empty()
+            && !matches!(s, "." | "..")
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
     };
@@ -527,7 +535,10 @@ fn iso_date_prefix(value: &str) -> Option<String> {
     }
 }
 
-fn parse_github_release_response(tag: &str, bytes: &[u8]) -> Result<Option<RemoteReleaseNotes>, String> {
+fn parse_github_release_response(
+    tag: &str,
+    bytes: &[u8],
+) -> Result<Option<RemoteReleaseNotes>, String> {
     #[derive(Deserialize)]
     struct GitHubRelease {
         body: Option<String>,
@@ -539,10 +550,7 @@ fn parse_github_release_response(tag: &str, bytes: &[u8]) -> Result<Option<Remot
     if body.is_empty() {
         return Ok(None);
     }
-    let date = release
-        .published_at
-        .as_deref()
-        .and_then(iso_date_prefix);
+    let date = release.published_at.as_deref().and_then(iso_date_prefix);
     Ok(Some(RemoteReleaseNotes {
         tag: tag.to_owned(),
         date,
@@ -559,6 +567,7 @@ pub fn fetch_github_release_notes(
     };
     let tag = tag.trim();
     if tag.is_empty()
+        || matches!(tag, "." | "..")
         || !tag
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -581,6 +590,7 @@ pub fn fetch_github_release_notes(
         Err(ureq::Error::Status(404, _)) => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
+    https_url(response.get_url())?;
     let mut bytes = Vec::new();
     response
         .into_reader()
@@ -592,4 +602,3 @@ pub fn fetch_github_release_notes(
     }
     parse_github_release_response(tag, &bytes)
 }
-

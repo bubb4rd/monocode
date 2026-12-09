@@ -9566,10 +9566,13 @@ mod tests {
                         cx,
                     )
                 });
-                let sub = cx.subscribe(&modal, |this, _, _: &crate::inline_html::HtmlModalClosed, cx| {
-                    this.html_modal = None;
-                    cx.notify();
-                });
+                let sub = cx.subscribe(
+                    &modal,
+                    |this, _, _: &crate::inline_html::HtmlModalClosed, cx| {
+                        this.html_modal = None;
+                        cx.notify();
+                    },
+                );
                 shell.html_modal = Some((modal, sub));
                 cx.notify();
             })

@@ -5620,23 +5620,27 @@ fn settings_add_project_picker_can_add_all_projects(cx: &mut TestAppContext) {
 
     // Menu lists "Add all projects" with the remaining count (excluding the already assigned project)
     // and only shows unassigned workspace projects.
-    let action_rows: Vec<(String, String, Option<String>, Option<String>, bool)> =
-        s.manager.read_with(visual, |m, cx| {
-            let menu = m.picker.as_ref().expect("project picker open").menu.read(cx);
-            menu.items()
-                .iter()
-                .filter_map(|item| match item {
-                    crate::popover::MenuItem::Action(action) => Some((
-                        action.id.to_string(),
-                        action.label.to_string(),
-                        action.description.as_ref().map(|d| d.to_string()),
-                        action.value.as_ref().map(|v| v.to_string()),
-                        action.project_icon.is_some(),
-                    )),
-                    _ => None,
-                })
-                .collect()
-        });
+    let action_rows: Vec<_> = s.manager.read_with(visual, |m, cx| {
+        let menu = m
+            .picker
+            .as_ref()
+            .expect("project picker open")
+            .menu
+            .read(cx);
+        menu.items()
+            .iter()
+            .filter_map(|item| match item {
+                crate::popover::MenuItem::Action(action) => Some((
+                    action.id.to_string(),
+                    action.label.to_string(),
+                    action.description.as_ref().map(|d| d.to_string()),
+                    action.value.as_ref().map(|v| v.to_string()),
+                    action.project_icon.is_some(),
+                )),
+                _ => None,
+            })
+            .collect()
+    });
     assert_eq!(
         action_rows,
         vec![
@@ -5715,7 +5719,12 @@ fn settings_add_project_picker_can_add_all_projects(cx: &mut TestAppContext) {
 
     let (actions_after, notes_after): (Vec<String>, Vec<String>) =
         s.manager.read_with(visual, |m, cx| {
-            let menu = m.picker.as_ref().expect("project picker open").menu.read(cx);
+            let menu = m
+                .picker
+                .as_ref()
+                .expect("project picker open")
+                .menu
+                .read(cx);
             let mut actions = Vec::new();
             let mut notes = Vec::new();
             for item in menu.items() {
@@ -5733,4 +5742,3 @@ fn settings_add_project_picker_can_add_all_projects(cx: &mut TestAppContext) {
         vec!["All workspace projects are already added.".to_string()]
     );
 }
-

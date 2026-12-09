@@ -155,7 +155,13 @@ fn parses_fork_versions_and_tags() {
     assert_eq!(dev.tag(), "fork-v0.16.0-10");
     assert_eq!(dev.release_version(), "0.16.0-fork.10");
 
-    for non_fork in ["0.16.0", "0.16.0-preview.1", "0.16.0-fork.", "0.16.0-fork.abc", ""] {
+    for non_fork in [
+        "0.16.0",
+        "0.16.0-preview.1",
+        "0.16.0-fork.",
+        "0.16.0-fork.abc",
+        "",
+    ] {
         assert!(parse_fork_version(non_fork).is_none(), "{non_fork}");
     }
 }
@@ -167,12 +173,18 @@ fn extracts_github_repo_from_releases_url() {
         Some("bubb4rd/monocode")
     );
     assert_eq!(
-        github_repo_from_releases_url("https://github.com/bubb4rd/monocode/releases/tag/fork-v0.16.0-10")
-            .as_deref(),
+        github_repo_from_releases_url(
+            "https://github.com/bubb4rd/monocode/releases/tag/fork-v0.16.0-10"
+        )
+        .as_deref(),
         Some("bubb4rd/monocode")
     );
     assert!(github_repo_from_releases_url("http://github.com/bubb4rd/monocode/releases").is_none());
-    assert!(github_repo_from_releases_url("https://example.com/bubb4rd/monocode/releases").is_none());
+    assert!(
+        github_repo_from_releases_url("https://example.com/bubb4rd/monocode/releases").is_none()
+    );
+    assert!(github_repo_from_releases_url("https://github.com/../monocode/releases").is_none());
+    assert!(github_repo_from_releases_url("https://github.com/bubb4rd/../releases").is_none());
 }
 
 #[test]
@@ -186,6 +198,7 @@ fn parses_github_release_notes_response() {
     assert_eq!(parsed.body, "### What's new\n\n- Added feature (#41)");
 
     let empty = br#"{"body":"   ","published_at":"2026-12-08T06:55:39Z"}"#;
-    assert!(parse_github_release_response("fork-v0.16.0-10", empty).unwrap().is_none());
+    assert!(parse_github_release_response("fork-v0.16.0-10", empty)
+        .unwrap()
+        .is_none());
 }
-

@@ -25,7 +25,8 @@ fn main() {
     }
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let checkout_candidate = manifest_dir.join("../..");
-    let checkout_root = fs::canonicalize(&checkout_candidate).unwrap_or(checkout_candidate);
+    let checkout_root =
+        strip_windows_verbatim(fs::canonicalize(&checkout_candidate).unwrap_or(checkout_candidate));
     let repo_root = non_empty_env("MONOCODE_NATIVE_REPO_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| checkout_root.clone());
@@ -147,22 +148,34 @@ fn parse_fork_describe(described: &str, base_version: &str) -> Option<String> {
     }
 }
 
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(local) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(local);
+            }
+        }
+    }
+    path
+}
+
+fn git_command(repo_root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_root);
+    cmd
+}
+
 fn derive_fork_version(repo_root: &Path, base_version: &str) -> Option<String> {
     if base_version.contains('-') {
         return None;
     }
     let pattern = format!("fork-v{base_version}-*");
-    let output = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "describe",
-            "--tags",
-            "--long",
-            "--match",
-            &pattern,
-            "HEAD",
-        ])
+    let output = git_command(repo_root)
+        .args(["describe", "--tags", "--long", "--match", &pattern, "HEAD"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -173,8 +186,8 @@ fn derive_fork_version(repo_root: &Path, base_version: &str) -> Option<String> {
 }
 
 fn git_head_sha(repo_root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args(["-C", &repo_root.to_string_lossy(), "rev-parse", "HEAD"])
+    let output = git_command(repo_root)
+        .args(["rev-parse", "HEAD"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -189,15 +202,8 @@ fn git_head_sha(repo_root: &Path) -> Option<String> {
 }
 
 fn git_head_date(repo_root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "log",
-            "-1",
-            "--format=%cs",
-            "HEAD",
-        ])
+    let output = git_command(repo_root)
+        .args(["log", "-1", "--format=%cs", "HEAD"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -239,10 +245,8 @@ fn parse_fork_version_parts(version: &str) -> Option<(&str, &str, bool)> {
 }
 
 fn git_ref_exists(repo_root: &Path, git_ref: &str) -> bool {
-    Command::new("git")
+    git_command(repo_root)
         .args([
-            "-C",
-            &repo_root.to_string_lossy(),
             "rev-parse",
             "--verify",
             "--quiet",
@@ -254,10 +258,8 @@ fn git_ref_exists(repo_root: &Path, git_ref: &str) -> bool {
 
 fn git_previous_fork_tag(repo_root: &Path, reference: &str, base: &str) -> Option<String> {
     let parent = format!("{reference}^");
-    let output = Command::new("git")
+    let output = git_command(repo_root)
         .args([
-            "-C",
-            &repo_root.to_string_lossy(),
             "describe",
             "--tags",
             "--abbrev=0",
@@ -281,16 +283,8 @@ fn git_previous_fork_tag(repo_root: &Path, reference: &str, base: &str) -> Optio
 
 fn git_commit_bullets(repo_root: &Path, range: &str, limit: usize) -> Vec<String> {
     let limit_arg = format!("-n{limit}");
-    let output = match Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "log",
-            "--no-merges",
-            &limit_arg,
-            "--format=%h\t%s",
-            range,
-        ])
+    let output = match git_command(repo_root)
+        .args(["log", "--no-merges", &limit_arg, "--format=%h\t%s", range])
         .output()
     {
         Ok(out) if out.status.success() => out,

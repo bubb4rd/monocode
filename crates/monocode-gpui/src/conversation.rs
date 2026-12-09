@@ -3894,7 +3894,10 @@ impl Render for Conversation {
         let conversation_obscured = self.menu.is_some()
             || self.response_menu.is_some()
             || self.git_picker.is_some()
-            || self.btw.as_ref().is_some_and(|btw| btw.read(cx).is_rendered())
+            || self
+                .btw
+                .as_ref()
+                .is_some_and(|btw| btw.read(cx).is_rendered())
             || self.file_drag
             || !self.questions.is_empty()
             || remote_plan.is_some();
