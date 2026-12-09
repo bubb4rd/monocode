@@ -5573,3 +5573,164 @@ fn soft_wash_cards_handle_multiple_prs_and_bounded_soul_drawer(cx: &mut TestAppC
             && !t.mono_cards.expanded_soul.contains("card-long-soul")
     }));
 }
+
+#[gpui::test]
+fn settings_add_project_picker_can_add_all_projects(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| {
+        crate::shell::bind_keys(cx);
+        crate::popover::bind(cx);
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1500.), px(1200.)));
+    let api = "/work/api".to_string();
+    let web = "/work/web".to_string();
+    let docs = "/work/docs".to_string();
+    let api_appearance = monocode_core::project_appearance::ProjectAppearance {
+        name: "API Service".into(),
+        logo: Some("/tmp/api-logo.png".into()),
+        ..Default::default()
+    };
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.workspace.add_project(&api);
+            shell.workspace.add_project(&web);
+            shell.workspace.add_project(&docs);
+            shell
+                .workspace
+                .project_appearance
+                .insert(api.clone(), api_appearance.clone());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // Open the Add project menu from the Mono's General settings.
+    let add_button = visual.debug_bounds("mono-add-project").unwrap();
+    visual.simulate_click(add_button.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // Project rows render their project logo/mascot, title, and quieter path description.
+    assert!(
+        visual.debug_bounds("menu-action-project-icon").is_some(),
+        "project rows should render a leading project icon"
+    );
+
+    // Menu lists "Add all projects" with the remaining count (excluding the already assigned project)
+    // and only shows unassigned workspace projects.
+    let action_rows: Vec<(String, String, Option<String>, Option<String>, bool)> =
+        s.manager.read_with(visual, |m, cx| {
+            let menu = m.picker.as_ref().expect("project picker open").menu.read(cx);
+            menu.items()
+                .iter()
+                .filter_map(|item| match item {
+                    crate::popover::MenuItem::Action(action) => Some((
+                        action.id.to_string(),
+                        action.label.to_string(),
+                        action.description.as_ref().map(|d| d.to_string()),
+                        action.value.as_ref().map(|v| v.to_string()),
+                        action.project_icon.is_some(),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        });
+    assert_eq!(
+        action_rows,
+        vec![
+            (
+                "all".into(),
+                "Add all projects".into(),
+                None,
+                Some("3".into()),
+                false
+            ),
+            (
+                "project:0".into(),
+                "API Service".into(),
+                Some("/work/api".into()),
+                None,
+                true
+            ),
+            (
+                "project:1".into(),
+                "web".into(),
+                Some("/work/web".into()),
+                None,
+                true
+            ),
+            (
+                "project:2".into(),
+                "docs".into(),
+                Some("/work/docs".into()),
+                None,
+                true
+            ),
+            ("browse".into(), "Open project…".into(), None, None, false),
+        ]
+    );
+    let api_icon = s.manager.read_with(visual, |m, cx| {
+        let menu = m.picker.as_ref().unwrap().menu.read(cx);
+        menu.items().iter().find_map(|item| match item {
+            crate::popover::MenuItem::Action(action) if action.id == "project:0" => {
+                action.project_icon.clone()
+            }
+            _ => None,
+        })
+    });
+    assert_eq!(api_icon, Some((api.clone(), api_appearance)));
+
+    // Selecting "Add all projects" assigns every remaining workspace project in one click.
+    let add_all = visual.debug_bounds("menu-action-all").unwrap();
+    visual.simulate_click(add_all.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    assert!(s.manager.read_with(visual, |m, _| m.picker.is_none()));
+    assert_eq!(
+        s.manager
+            .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().projects.clone()),
+        vec![s.project.clone(), api, web, docs]
+    );
+
+    // Scroll the settings panel down so the Add project row (pushed down by the
+    // newly added project rows) is back inside the modal viewport, then reopen it.
+    let settings_body = visual.debug_bounds("mono-general-settings").unwrap();
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: settings_body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-240.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    // Reopening the picker when every workspace project is already added omits "Add all projects"
+    // and leaves "Open project…" available.
+    let add_button = visual.debug_bounds("mono-add-project").unwrap();
+    visual.simulate_click(add_button.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let (actions_after, notes_after): (Vec<String>, Vec<String>) =
+        s.manager.read_with(visual, |m, cx| {
+            let menu = m.picker.as_ref().expect("project picker open").menu.read(cx);
+            let mut actions = Vec::new();
+            let mut notes = Vec::new();
+            for item in menu.items() {
+                match item {
+                    crate::popover::MenuItem::Action(action) => actions.push(action.id.to_string()),
+                    crate::popover::MenuItem::Note(note) => notes.push(note.to_string()),
+                    _ => {}
+                }
+            }
+            (actions, notes)
+        });
+    assert_eq!(actions_after, vec!["browse".to_string()]);
+    assert_eq!(
+        notes_after,
+        vec!["All workspace projects are already added.".to_string()]
+    );
+}
+

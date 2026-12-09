@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   addMonoProject,
+  addMonoProjects,
   createMono,
   findMono,
   listMonos,
@@ -46,6 +47,12 @@ it("adds each project once and takes one away by its path", () => {
   expect(monoWorksOn(findMono(id)!, "/code/site/")).toBe(true);
   removeMonoProject(id, "/code/app/");
   expect(findMono(id)?.projects).toEqual(["/code/site"]);
+});
+
+it("adds multiple projects at once without duplicates", () => {
+  const { id } = createMono(["/code/app"]);
+  addMonoProjects(id, ["/code/app/", "/code/api", "/code/web", "/code/api/"]);
+  expect(findMono(id)?.projects).toEqual(["/code/app", "/code/api", "/code/web"]);
 });
 
 it("keeps the rail's order and forgets a removed Mono", () => {

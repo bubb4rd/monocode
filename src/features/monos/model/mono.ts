@@ -398,9 +398,17 @@ export function saveMonoMascot(monoId: string, mascot: string): void {
 }
 
 export function addMonoProject(monoId: string, path: string): void {
+  addMonoProjects(monoId, [path]);
+}
+
+export function addMonoProjects(
+  monoId: string,
+  paths: readonly string[],
+): void {
+  if (paths.length === 0) return;
   updateMono(monoId, (mono) => ({
     ...mono,
-    projects: [...mono.projects, path],
+    projects: [...mono.projects, ...paths],
   }));
 }
 

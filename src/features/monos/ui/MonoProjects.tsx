@@ -13,6 +13,7 @@ import { ProjectMascot } from "../../projects/ui/ProjectMascot";
 import { ProjectPickerPopover } from "../../projects/ui/SearchableProjectPicker";
 import {
   addMonoProject,
+  addMonoProjects,
   removeMonoProject,
   type MonoProject,
 } from "../model/mono";
@@ -109,6 +110,15 @@ export function MonoProjects({
           projects={choices}
           onDismiss={() => setAdding(false)}
           onSelectProject={(path) => addMonoProject(monoId, path)}
+          onSelectAllProjects={
+            choices.length > 0
+              ? () =>
+                  addMonoProjects(
+                    monoId,
+                    choices.map((item) => item.path),
+                  )
+              : undefined
+          }
           label="Add a project"
           emptyMessage={
             choices.length === 0

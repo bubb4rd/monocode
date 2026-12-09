@@ -2220,7 +2220,7 @@ impl Monos {
                                 this.configure_chat(&id,cx);this.save(cx);
                             }})))
                 }))
-                .child(div().id("mono-add-project").role(Role::Button).aria_label("Add project").h(px(44.)).px_3().flex().items_center().gap_3()
+                .child(div().id("mono-add-project").debug_selector(||"mono-add-project".into()).role(Role::Button).aria_label("Add project").h(px(44.)).px_3().flex().items_center().gap_3()
                     .text_size(px(13.)).text_color(content(0.55)).hover(|s|s.bg(content(0.04)).text_color(content(1.)))
                     .when(!mono.projects.is_empty(),|d|d.border_t_1().border_color(content(0.04)))
                     .child(self.projects_anchor.probe())
@@ -2811,26 +2811,69 @@ impl Monos {
         cx.notify();
     }
     fn pick_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let projects = self
+        let (projects, appearances) = self
             .owner
             .upgrade()
-            .map(|owner| owner.read(cx).workspace.projects.clone())
+            .map(|owner| {
+                let ws = &owner.read(cx).workspace;
+                (ws.projects.clone(), ws.project_appearance.clone())
+            })
             .unwrap_or_default();
-        let mono = id.to_string();
-        let paths = projects.clone();
-        let mut items: Vec<MenuItem> = projects
-            .into_iter()
-            .enumerate()
-            .map(|(ix, path)| MenuAction::new(format!("project:{ix}"), path).into())
+        let mut seen = std::collections::HashSet::new();
+        let remaining: Vec<String> = projects
+            .iter()
+            .filter(|path| {
+                self.roster.get(id).is_none_or(|m| !m.works_on(path))
+                    && seen.insert(monocode_core::files::path_key(path))
+            })
+            .cloned()
             .collect();
-        items.push(MenuItem::Separator);
-        items.push(MenuAction::new("browse", "Open project…").into());
-        let menu = cx.new(|cx| Menu::new("Add project", items, window, cx).width(300.));
+        let mono = id.to_string();
+        let paths = remaining.clone();
+        let home = std::env::var("HOME").ok();
+        let mut items: Vec<MenuItem> = Vec::new();
+        if !remaining.is_empty() {
+            items.push(
+                MenuAction::new("all", "Add all projects")
+                    .icon("plus")
+                    .icon_color(content(0.65))
+                    .value(remaining.len().to_string())
+                    .into(),
+            );
+            items.push(MenuItem::Separator);
+            items.extend(remaining.iter().enumerate().map(|(ix, path)| {
+                let appearance = appearances.get(path).cloned().unwrap_or_default();
+                let label = appearance.label(path);
+                let pretty = home
+                    .as_deref()
+                    .and_then(|h| path.strip_prefix(h).map(|rest| format!("~{rest}")))
+                    .unwrap_or_else(|| path.clone());
+                MenuAction::new(format!("project:{ix}"), label)
+                    .description(pretty)
+                    .project_icon(path.clone(), appearance)
+                    .into()
+            }));
+            items.push(MenuItem::Separator);
+        } else if !projects.is_empty() {
+            items.push(MenuItem::Note(
+                "All workspace projects are already added.".into(),
+            ));
+            items.push(MenuItem::Separator);
+        }
+        items.push(
+            MenuAction::new("browse", "Open project…")
+                .icon("folder-open")
+                .icon_color(content(0.65))
+                .into(),
+        );
+        let menu = cx.new(|cx| Menu::new("Add project", items, window, cx).width(320.));
         let picked = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
             this.picker = None;
             if let MenuEvent::Picked(action, _) = event {
                 if action == "browse" {
                     this.browse_project(&mono, cx);
+                } else if action == "all" {
+                    this.add_projects(&mono, paths.clone(), cx);
                 } else if let Some(path) = action
                     .strip_prefix("project:")
                     .and_then(|n| n.parse::<usize>().ok())
@@ -2844,35 +2887,51 @@ impl Monos {
         self.picker = Some(OpenPicker {
             menu,
             anchor: Anchor::Slot(self.projects_anchor.clone()),
-            width: 300.,
+            width: 320.,
             align: crate::popover::Align::Start,
             _events: vec![picked],
         });
         cx.notify();
     }
     fn add_project(&mut self, id: &str, path: String, cx: &mut Context<Self>) {
+        self.add_projects(id, [path], cx);
+    }
+    fn add_projects(
+        &mut self,
+        id: &str,
+        paths: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
         if let Some(m) = self.roster.get_mut(id) {
-            m.projects.push(path);
+            let before = m.projects.len();
+            m.projects.extend(paths);
             m.normalize();
+            changed = m.projects.len() != before;
         }
-        self.configure_chat(id, cx);
-        self.save(cx);
+        if changed {
+            self.configure_chat(id, cx);
+            self.save(cx);
+            cx.notify();
+        }
     }
     fn browse_project(&mut self, id: &str, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
-            multiple: false,
+            multiple: true,
             prompt: Some("Add project".into()),
         });
         let id = id.to_string();
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.add_project(&id, path.to_string_lossy().into(), cx)
-                });
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let paths: Vec<String> = paths
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect();
+                if !paths.is_empty() {
+                    let _ = this.update(cx, |this, cx| this.add_projects(&id, paths, cx));
+                }
             }
         })
         .detach();
