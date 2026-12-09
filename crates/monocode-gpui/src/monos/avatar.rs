@@ -43,11 +43,12 @@ fn material(name: &str, x: usize, y: usize, base: Hsla) -> Hsla {
         _ => base,
     }
 }
-/// MonoStatusDot and MonoStatus's dot: accent when it needs you, the Mono's
-/// color while it works, grey at rest.
+/// MonoStatusDot and MonoStatus's dot: accent when it needs you, calm amber
+/// while waiting, the Mono's color while it works, grey at rest.
 pub(super) fn status_fill(state: &str, color: u32) -> Hsla {
     match state {
         "working" => visible_indicator_color(color, background_base()),
+        "waiting" => crate::card_surface::amber_ink(),
         "needs-you" => accent_color(),
         _ => content(0.3),
     }
@@ -105,7 +106,7 @@ pub(crate) fn portrait(
         .into_any_element()
 }
 fn photo_status(status: &str, color: u32, side: f32) -> Option<AnyElement> {
-    if !matches!(status, "working" | "needs-you") {
+    if !matches!(status, "working" | "waiting" | "needs-you") {
         return None;
     }
     let working = status == "working";
@@ -114,7 +115,7 @@ fn photo_status(status: &str, color: u32, side: f32) -> Option<AnyElement> {
     let dot = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
-            // As with the mascot, work moves and "needs-you" holds still.
+            // As with the mascot, work moves while "waiting" and "needs-you" hold still.
             let pulse = working && crate::pulse::request(crate::pulse::Rate::Half, window, cx);
             let opacity = if pulse {
                 0.7 + 0.3 * (crate::pulse::elapsed(cx).as_secs_f32() * 4.).cos()

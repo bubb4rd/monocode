@@ -242,6 +242,7 @@ pub(crate) struct Conversation {
     worktree_name_cancel: Option<Arc<AtomicBool>>,
     _submission: Subscription,
     _alternate_submission: Subscription,
+    _activity_state: Subscription,
     response_events: Option<Subscription>,
     response_menu: Option<ResponseMenu>,
     response_request: Option<(usize, monocode_core::response::TransferKind, Instant)>,
@@ -565,6 +566,13 @@ impl Conversation {
             view.file_link_base = Some(summary.cwd.clone());
             view
         });
+        let activity_state = cx.subscribe(
+            &transcript,
+            |_, _, _: &crate::transcript::ActivityStateChanged, cx| {
+                cx.emit(SessionChanged);
+                cx.notify();
+            },
+        );
         let account = crate::accounts::get(cx)
             .map(|center| {
                 center
@@ -703,6 +711,7 @@ impl Conversation {
             worktree_name_cancel: None,
             _submission: submission,
             _alternate_submission: alternate_submission,
+            _activity_state: activity_state,
             response_events: None,
             response_menu: None,
             response_request: None,
@@ -1268,6 +1277,7 @@ impl Conversation {
                             });
                         }
                         let needed_approval = this.needs_approval();
+                        let was_waiting = this.transcript.read(cx).is_waiting();
                         let incoming_notification_input = !stopping
                             && (!update.approvals.is_empty() || !update.questions.is_empty());
                         let mono_queue_changed = this.settings.mono.is_some()
@@ -1516,6 +1526,7 @@ impl Conversation {
                         } else if incoming_notification_input
                             || mono_queue_changed
                             || needed_approval != this.needs_approval()
+                            || was_waiting != this.transcript.read(cx).is_waiting()
                         {
                             cx.emit(SessionChanged);
                         }

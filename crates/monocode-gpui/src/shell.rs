@@ -1517,7 +1517,11 @@ impl Shell {
             self.unseen_finished.remove(&id);
         }
         let state = if busy {
-            MarkState::Working
+            if session.transcript.read(cx).is_waiting() {
+                MarkState::Waiting
+            } else {
+                MarkState::Working
+            }
         } else if self.unseen_finished.contains(&id) {
             MarkState::Done
         } else {

@@ -310,11 +310,15 @@ impl Conversation {
         cx.notify();
         Ok(())
     }
-    pub(crate) fn mono_status(&self) -> &str {
+    pub(crate) fn mono_status(&self, cx: &App) -> &'static str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
             "needs-you"
         } else if self.responding() {
-            "working"
+            if self.transcript.read(cx).is_waiting() {
+                "waiting"
+            } else {
+                "working"
+            }
         } else {
             "idle"
         }
@@ -669,7 +673,7 @@ impl Conversation {
             }
         }
         let mono = self.settings.mono.as_ref().unwrap().mono.clone();
-        let status = self.mono_status();
+        let status = self.mono_status(cx);
         let name = mono.label();
         // MonoHeader's greeting: it shows only before the first message.
         let body = if !self.summary.has_messages {

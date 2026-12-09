@@ -82,7 +82,7 @@ impl Monos {
                 continue;
             }
             let working = match self.mono_rail_state(&mono.id, cx) {
-                "working" => true,
+                "working" | "waiting" => true,
                 "needs-you" => false,
                 _ => continue,
             };

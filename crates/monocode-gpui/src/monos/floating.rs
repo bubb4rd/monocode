@@ -42,6 +42,7 @@ fn header_button(
 fn status_label(state: &str) -> &'static str {
     match state {
         "working" => "Working",
+        "waiting" => "Waiting",
         "needs-you" => "Needs you",
         _ => "Idle",
     }
@@ -81,7 +82,7 @@ impl Floating {
                 let state = owner
                     .chats
                     .get(&m.id)
-                    .map(|c| c.read(cx).mono_status().to_owned())
+                    .map(|c| c.read(cx).mono_status(cx).to_owned())
                     .unwrap_or_else(|| "idle".into());
                 (m.id.clone(), state)
             })
@@ -244,7 +245,11 @@ impl Floating {
                             .gap(px(6.))
                             .text_size(px(11.))
                             .line_height(px(14.))
-                            .text_color(content(0.45))
+                            .text_color(match state {
+                                "needs-you" => accent_color(),
+                                "waiting" => crate::card_surface::amber_ink(),
+                                _ => content(0.45),
+                            })
                             .child(
                                 div()
                                     .size(px(8.))
@@ -354,7 +359,7 @@ impl gpui::Render for Floating {
         let failure = owner.error.clone();
         let (state, busy) = chat.as_ref().map_or(("idle".to_owned(), false), |c| {
             let c = c.read(cx);
-            (c.mono_status().to_owned(), c.busy)
+            (c.mono_status(cx).to_owned(), c.busy)
         });
         let light = is_light();
         div()
