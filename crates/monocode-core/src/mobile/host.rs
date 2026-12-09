@@ -141,6 +141,36 @@ pub enum Away {
 }
 
 impl Status {
+    /// Each advertised address with how it reaches this desktop, in the
+    /// order phones receive them.
+    pub fn routes(&self) -> Vec<(super::Route, String)> {
+        use super::Route;
+        let remote = Address::parse(&self.remote_address).ok();
+        let mesh_name = self.tailscale.mesh().and_then(|mesh| mesh.name.as_deref());
+        self.addresses
+            .iter()
+            .map(|address| {
+                let route = if remote.as_ref() == Some(address) {
+                    Route::Custom
+                } else if self.router_address.as_ref() == Some(address) {
+                    Route::Router
+                } else if mesh_name == Some(address.host.as_str()) {
+                    Route::Tailscale
+                } else if let Ok(ip) = address.host.parse() {
+                    Route::of_ip(ip)
+                } else {
+                    Route::Custom
+                };
+                let shown = if address.port == PORT {
+                    address.host.clone()
+                } else {
+                    format!("{}:{}", address.host, address.port)
+                };
+                (route, shown)
+            })
+            .collect()
+    }
+
     /// The route a phone away from home will use, for Settings and pairing.
     pub fn away(&self) -> Away {
         if let Some(mesh) = self.tailscale.mesh() {

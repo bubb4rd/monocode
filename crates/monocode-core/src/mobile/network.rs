@@ -21,6 +21,57 @@ pub struct Mesh {
     /// MagicDNS name, e.g. `desk.tailnet.ts.net`. It survives IP changes.
     pub name: Option<String>,
     pub ips: Vec<IpAddr>,
+    /// A phone on the same tailnet, preferring one that is online.
+    pub phone: Option<TailnetPhone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetPhone {
+    pub name: String,
+    pub online: bool,
+}
+
+/// How an address reaches this desktop, as Settings labels it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Tailscale,
+    /// The address the user entered.
+    Custom,
+    /// The port the router opened.
+    Router,
+    HomeNetwork,
+    Internet,
+}
+impl Route {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tailscale => "Tailscale",
+            Self::Custom => "Your address",
+            Self::Router => "Router",
+            Self::HomeNetwork => "Home network",
+            Self::Internet => "Internet",
+        }
+    }
+    /// The kind of network a connection came in on.
+    pub fn of_ip(ip: IpAddr) -> Self {
+        let ip = ip.to_canonical();
+        if tailscale_ip(ip) {
+            return Self::Tailscale;
+        }
+        match ip {
+            IpAddr::V4(v) if v.is_private() || v.is_link_local() || v.is_loopback() => {
+                Self::HomeNetwork
+            }
+            IpAddr::V6(v)
+                if v.is_unique_local() || v.is_unicast_link_local() || v.is_loopback() =>
+            {
+                Self::HomeNetwork
+            }
+            // Global IPv6 is reachable from outside only where the firewall allows.
+            IpAddr::V6(_) => Self::HomeNetwork,
+            IpAddr::V4(_) => Self::Internet,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -236,7 +287,26 @@ fn parse_status(json: &[u8]) -> Option<Tailscale> {
         .flatten()
         .filter_map(|ip| ip.as_str()?.parse().ok())
         .collect();
-    Some(Tailscale::Running(Mesh { name, ips }))
+    let mut phones: Vec<TailnetPhone> = status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|peer| matches!(peer["OS"].as_str(), Some("iOS" | "android")))
+        .map(|peer| TailnetPhone {
+            name: peer["HostName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Phone")
+                .to_owned(),
+            online: peer["Online"].as_bool().unwrap_or(false),
+        })
+        .collect();
+    phones.sort_by_key(|phone| !phone.online);
+    Some(Tailscale::Running(Mesh {
+        name,
+        ips,
+        phone: phones.into_iter().next(),
+    }))
 }
 
 /// Without a readable CLI, an interface holding Tailscale's IPv6 prefix shows
@@ -253,16 +323,19 @@ fn from_interfaces(locals: &[Local]) -> Option<Mesh> {
         .filter(|local| tunnels.contains(local.name.as_str()) && tailscale_ip(local.ip))
         .map(|local| local.ip)
         .collect();
-    (!ips.is_empty()).then_some(Mesh { name: None, ips })
+    (!ips.is_empty()).then_some(Mesh {
+        name: None,
+        ips,
+        phone: None,
+    })
 }
 
 /// Asks the Tailscale CLI, falling back to the interfaces when it can't answer.
 pub(super) fn tailscale(locals: &[Local]) -> Tailscale {
     let limit = Duration::from_secs(3);
     let answer = tailscale_binaries().iter().find_map(|binary| {
-        output(binary, &["status", "--json", "--peers=false"], limit)
-            .or_else(|| output(binary, &["status", "--json"], limit))
-            .and_then(|json| parse_status(&json))
+        // Peers included: they show whether a phone has joined the tailnet.
+        output(binary, &["status", "--json"], limit).and_then(|json| parse_status(&json))
     });
     if let Some(answer) = answer {
         return answer;
@@ -349,6 +422,7 @@ mod tests {
         let mesh = Mesh {
             name: Some("desk.tail.ts.net".into()),
             ips: vec!["100.90.1.2".parse().unwrap()],
+            phone: None,
         };
         let remote = Address::parse("home.example.com").unwrap();
         let router = Address {
@@ -390,7 +464,7 @@ mod tests {
 
     #[test]
     fn tailscale_status_gives_the_magicdns_name_only_while_running() {
-        let running = br#"{"BackendState":"Running","Self":{"DNSName":"desk.tail.ts.net.","TailscaleIPs":["100.90.1.2","fd7a:115c:a1e0::2"]}}"#;
+        let running = br#"{"BackendState":"Running","Self":{"DNSName":"desk.tail.ts.net.","TailscaleIPs":["100.90.1.2","fd7a:115c:a1e0::2"]},"Peer":{"a":{"OS":"windows","HostName":"pc","Online":true},"b":{"OS":"iOS","HostName":"old-ipad","Online":false},"c":{"OS":"iOS","HostName":"iphone","Online":true}}}"#;
         assert_eq!(
             parse_status(running),
             Some(Tailscale::Running(Mesh {
@@ -399,6 +473,10 @@ mod tests {
                     "100.90.1.2".parse().unwrap(),
                     "fd7a:115c:a1e0::2".parse().unwrap()
                 ],
+                phone: Some(TailnetPhone {
+                    name: "iphone".into(),
+                    online: true,
+                }),
             }))
         );
         // A stopped Tailscale keeps its last name and addresses; they prove nothing.
@@ -424,5 +502,16 @@ mod tests {
                 "fd7a:115c:a1e0::2".parse().unwrap()
             ])
         );
+    }
+
+    #[test]
+    fn connections_are_labelled_by_the_network_they_came_in_on() {
+        let route = |ip: &str| Route::of_ip(ip.parse().unwrap());
+        assert_eq!(route("100.90.1.2"), Route::Tailscale);
+        assert_eq!(route("::ffff:100.90.1.2"), Route::Tailscale);
+        assert_eq!(route("fd7a:115c:a1e0::9"), Route::Tailscale);
+        assert_eq!(route("192.168.1.9"), Route::HomeNetwork);
+        assert_eq!(route("::ffff:10.0.0.4"), Route::HomeNetwork);
+        assert_eq!(route("203.0.113.9"), Route::Internet);
     }
 }
