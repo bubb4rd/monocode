@@ -144,7 +144,7 @@ pub struct AntigravityBinary {
     pub args: Vec<String>,
 }
 
-fn is_legacy_antigravity_par(path: &Path) -> bool {
+pub(crate) fn is_legacy_antigravity_par(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.eq_ignore_ascii_case("agy_acp_server.par"))
@@ -2550,7 +2550,7 @@ fn resolve_devin() -> Option<PathBuf> {
     first_binary(candidates)
 }
 
-fn resolve_antigravity() -> Option<PathBuf> {
+pub(crate) fn resolve_antigravity() -> Option<PathBuf> {
     let mut agy_candidates = Vec::new();
     if let Some(from_shell) = which_via_login_shell("agy") {
         agy_candidates.push(from_shell);

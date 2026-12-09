@@ -2280,7 +2280,8 @@ function Workspace({
       usageSource?.harness === "claude" ||
       usageSource?.harness === "codex" ||
       usageSource?.harness === "opencode" ||
-      usageSource?.harness === "devin"
+      usageSource?.harness === "devin" ||
+      usageSource?.harness === "antigravity"
     ) {
       return [usageSource.harness];
     }
