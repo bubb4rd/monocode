@@ -737,7 +737,7 @@ impl Shell {
                 manager.current().map(|mono| {
                     let status = manager
                         .chat()
-                        .map_or("idle", |chat| chat.read(cx).mono_status());
+                        .map_or("idle", |chat| chat.read(cx).mono_status(cx));
                     (
                         mono.label(),
                         crate::monos::avatar::mono_avatar(mono, status, 16., true),

@@ -483,8 +483,49 @@ pub(crate) fn mono_continues(source: &[Row], turn: usize) -> Option<usize> {
             .map_or(0, |i| i + 1),
     )
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivityKind {
+    Working,
+    Waiting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveActivity {
+    pub(crate) label: String,
+    pub(crate) kind: ActivityKind,
+}
+
+impl LiveActivity {
+    pub(crate) fn working(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            kind: ActivityKind::Working,
+        }
+    }
+    pub(crate) fn waiting(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            kind: ActivityKind::Waiting,
+        }
+    }
+}
+
+/// Emitted when a live turn transitions between active work and a waiting state
+/// without a new transcript patch (for example when hidden typing prose goes quiet).
+pub(crate) struct ActivityStateChanged;
+
+impl gpui::EventEmitter<ActivityStateChanged> for TranscriptView {}
+
+/// How long hidden assistant prose keeps the "Typing…" ticker before a quiet
+/// open turn settles into a waiting state.
+const TYPING_STALE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// monoWorkStatus: a short status for the turn's latest activity.
 pub(crate) fn mono_work_label(source: &[Row], group: usize) -> String {
+    mono_work_activity(source, group).label
+}
+
+pub(crate) fn mono_work_activity(source: &[Row], group: usize) -> LiveActivity {
     let turn = source[group.min(source.len())..]
         .iter()
         .rposition(|r| r.is_prompt())
@@ -498,8 +539,15 @@ pub(crate) fn mono_work_label(source: &[Row], group: usize) -> String {
     let end = (turn..source.len())
         .find(|&i| source[i].is_prompt())
         .unwrap_or(source.len());
+    let message = |at: usize| -> String {
+        let end = (at + 1..source.len())
+            .find(|&i| source[i].first)
+            .unwrap_or(source.len());
+        source[at..end].iter().map(|r| r.text.as_str()).collect()
+    };
     let mut thought = 0usize;
     let mut latest = None;
+    let mut latest_running = None;
     let mut reasoning = None;
     for (ix, row) in source[turn..end].iter().enumerate() {
         if !row.first {
@@ -517,37 +565,48 @@ pub(crate) fn mono_work_label(source: &[Row], group: usize) -> String {
                 reasoning = Some(turn + ix);
             }
             "tool" => {
-                latest = Some(turn + ix);
+                let at = turn + ix;
+                latest = Some(at);
                 reasoning = None;
+                if let Ok(tool) = serde_json::from_str::<ToolCall>(&message(at))
+                    && tool.state == ToolState::Running
+                {
+                    latest_running = Some(tool);
+                }
             }
             _ => {}
         }
     }
-    let message = |at: usize| -> String {
-        let end = (at + 1..source.len())
-            .find(|&i| source[i].first)
-            .unwrap_or(source.len());
-        source[at..end].iter().map(|r| r.text.as_str()).collect()
-    };
+    if let Some(tool) = latest_running {
+        return tool_or_milestone_activity(&tool);
+    }
     // A reasoning summary's own heading says what it is working on.
     if let Some(heading) = reasoning.and_then(|at| reasoning_heading(&message(at))) {
-        return format!("{heading}…");
+        return LiveActivity::working(format!("{heading}…"));
     }
     let Some(tool) = latest.and_then(|at| serde_json::from_str::<ToolCall>(&message(at)).ok())
     else {
-        return THINKING[thought.saturating_sub(1) % THINKING.len()].into();
+        return LiveActivity::working(THINKING[thought.saturating_sub(1) % THINKING.len()]);
     };
+    if let Some(wait) = async_wait_activity(&tool) {
+        return wait;
+    }
+    tool_or_milestone_activity(&tool)
+}
+
+fn tool_or_milestone_activity(tool: &ToolCall) -> LiveActivity {
     if tool.is_milestone() {
-        return if tool.state != ToolState::Running {
+        return LiveActivity::working(if tool.state != ToolState::Running {
             "Thinking…".into()
         } else if tool.is_handoff() {
             format!("{}…", tool.summary().0)
         } else {
             "Compacting context…".into()
-        };
+        });
     }
-    tool_status(&tool)
+    tool_activity(tool)
 }
+
 /// A reasoning summary's heading, as Codex writes them (`**Finding the repo**`),
 /// when it is short enough for a status line.
 fn reasoning_heading(text: &str) -> Option<String> {
@@ -561,8 +620,52 @@ fn reasoning_heading(text: &str) -> Option<String> {
     let words = heading.split_whitespace().count();
     ((1..=8).contains(&words) && heading.chars().count() <= 60).then(|| heading.to_owned())
 }
+
+fn bare_tool_name(name: &str) -> String {
+    let stripped = name
+        .rsplit_once("__")
+        .or_else(|| name.rsplit_once(':'))
+        .or_else(|| name.rsplit_once('.'))
+        .map_or(name, |(_, tool)| tool);
+    stripped.trim().to_ascii_lowercase()
+}
+
+fn tool_app_action(tool: &ToolCall) -> Option<String> {
+    if monocode_core::tool::app_tool(&tool.name) {
+        let input = serde_json::from_str::<serde_json::Value>(&tool.input).ok()?;
+        return input["action"].as_str().map(str::to_owned);
+    }
+    tool.presentation()
+        .command
+        .as_deref()
+        .and_then(monocode_core::tool::app_cli_action)
+        .map(str::to_owned)
+}
+
 /// What a running tool is doing, in the user's words where we can tell.
-fn tool_status(tool: &ToolCall) -> String {
+fn tool_activity(tool: &ToolCall) -> LiveActivity {
+    if let Some(waiting) = async_wait_activity(tool) {
+        return waiting;
+    }
+    let bare = bare_tool_name(&tool.name);
+    if matches!(
+        bare.as_str(),
+        "schedule" | "sleep" | "wait" | "wait_for" | "timer" | "cron"
+    ) {
+        return LiveActivity::waiting("Waiting for timer…");
+    }
+    if matches!(
+        bare.as_str(),
+        "command_status" | "check_command_status" | "manage_task"
+    ) {
+        return LiveActivity::waiting("Waiting on background task…");
+    }
+    if matches!(
+        bare.as_str(),
+        "invoke_subagent" | "spawn_agent" | "delegate"
+    ) {
+        return LiveActivity::waiting("Waiting on subagent…");
+    }
     let shown = tool.presentation();
     let app = monocode_core::tool::app_tool(&tool.name)
         || shown
@@ -571,11 +674,15 @@ fn tool_status(tool: &ToolCall) -> String {
             .and_then(monocode_core::tool::app_cli_action)
             .is_some();
     if app {
-        return format!("{} {}…", shown.action, shown.target);
+        return LiveActivity::working(format!("{} {}…", shown.action, shown.target));
     }
     let (action, _) = tool.summary();
     match action.as_str() {
         "Run" => {
+            let cmd = shown.command.as_deref().unwrap_or("");
+            if let Some(waiting) = waiting_command_activity(cmd, &shown.steps) {
+                return waiting;
+            }
             // The model's own one-line description of the command, when given.
             if let Some(description) = shown
                 .description
@@ -583,32 +690,205 @@ fn tool_status(tool: &ToolCall) -> String {
                 .map(|d| d.trim().trim_end_matches(['.', '…']))
                 .filter(|d| !d.is_empty() && d.chars().count() <= 60)
             {
-                return format!("{description}…");
+                return LiveActivity::working(format!("{description}…"));
             }
-            command_status(shown.command.as_deref().unwrap_or("")).into()
+            LiveActivity::working(command_status(cmd, &shown.steps))
         }
-        "Edit" | "Write" => "Editing file…".into(),
-        "Read" => "Reading file…".into(),
-        "Search" => "Searching the web…".into(),
-        "Find" | "List" | "Glob" | "Grep" => "Exploring project…".into(),
-        "Agent" | "Task" => "Running agent…".into(),
-        _ => mcp_status(&tool.name).unwrap_or_else(|| "Using tool…".into()),
+        "Edit" | "Write" => LiveActivity::working("Editing file…"),
+        "Read" => LiveActivity::working("Reading file…"),
+        "Search" => LiveActivity::working("Searching the web…"),
+        "Find" | "List" | "Glob" | "Grep" => LiveActivity::working("Exploring project…"),
+        "Agent" | "Task" => {
+            if tool.state == ToolState::Running {
+                LiveActivity::waiting("Waiting on subagent…")
+            } else {
+                LiveActivity::working("Running agent…")
+            }
+        }
+        _ => LiveActivity::working(mcp_status(&tool.name).unwrap_or_else(|| "Using tool…".into())),
     }
 }
-/// A status for a shell command the model did not describe.
-fn command_status(command: &str) -> &'static str {
-    let mut words = command.split_whitespace();
-    match (words.next().unwrap_or(""), words.next().unwrap_or("")) {
-        ("gh", "pr") => "Looking at pull requests…",
-        ("gh", "issue") => "Looking at issues…",
-        ("gh", "run" | "workflow") => "Checking CI…",
-        ("gh", "search" | "repo") => "Searching GitHub…",
-        ("gh", _) => "Checking GitHub…",
-        ("git", _) => "Checking git…",
-        ("curl" | "wget", _) => "Fetching from the web…",
-        ("npm" | "bun" | "pnpm" | "yarn" | "cargo" | "make", _) => "Running a build…",
-        _ => "Running command…",
+
+/// Whether a completed tool call in an still-open, quiet turn kicked off an
+/// asynchronous wait (timer, background shell task, or subagent/session).
+fn async_wait_activity(tool: &ToolCall) -> Option<LiveActivity> {
+    if tool.state != ToolState::Completed {
+        return None;
     }
+    let bare = bare_tool_name(&tool.name);
+    if matches!(
+        bare.as_str(),
+        "schedule" | "sleep" | "wait" | "wait_for" | "timer" | "cron"
+    ) {
+        return Some(LiveActivity::waiting("Waiting for timer…"));
+    }
+    if matches!(
+        bare.as_str(),
+        "invoke_subagent" | "spawn_agent" | "delegate"
+    ) {
+        return Some(LiveActivity::waiting("Waiting on subagent…"));
+    }
+    if tool_app_action(tool).as_deref() == Some("sessions.start") {
+        return Some(LiveActivity::waiting("Waiting on subagent…"));
+    }
+    let shown = tool.presentation();
+    if let Some(cmd) = shown.command.as_deref() {
+        let lower_out = tool.output.to_ascii_lowercase();
+        let backgrounded = lower_out.contains("background task")
+            || lower_out.contains("sent to the background")
+            || lower_out.contains("sent to background")
+            || (lower_out.contains("background") && lower_out.contains("dispatched"));
+        if backgrounded {
+            if let Some(waiting) = waiting_command_activity(cmd, &shown.steps) {
+                return Some(waiting);
+            }
+            if command_targets_ci(cmd, &shown.steps) {
+                return Some(LiveActivity::waiting("Waiting on CI…"));
+            }
+            return Some(LiveActivity::waiting("Waiting on background task…"));
+        }
+    }
+    None
+}
+
+fn command_segments<'a>(
+    command: &'a str,
+    steps: &'a [monocode_core::tool::CommandStep],
+) -> Vec<&'a str> {
+    if !steps.is_empty() {
+        return steps.iter().map(|s| s.command.as_str()).collect();
+    }
+    command
+        .split(['\n', ';'])
+        .flat_map(|part| part.split("&&"))
+        .flat_map(|part| part.split("||"))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn segment_words(segment: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = segment.split_whitespace().collect();
+    // Strip leading env assignments (`FOO=1`) and common wrappers (`env`, `nohup`, `timeout 60`).
+    while let Some(&first) = words.first() {
+        if (first.contains('=') && !first.starts_with('-'))
+            || matches!(first, "env" | "nohup" | "command" | "do" | "then")
+        {
+            words.remove(0);
+        } else if first == "timeout" && words.len() >= 3 {
+            words.drain(0..2);
+        } else {
+            break;
+        }
+    }
+    words
+}
+
+fn command_targets_ci(command: &str, steps: &[monocode_core::tool::CommandStep]) -> bool {
+    command_segments(command, steps).into_iter().any(|seg| {
+        let words = segment_words(seg);
+        let bin = words
+            .first()
+            .and_then(|w| w.rsplit('/').next())
+            .unwrap_or("");
+        if bin != "gh" {
+            return false;
+        }
+        matches!(words.get(1).copied(), Some("run" | "workflow"))
+            || (words.get(1).copied() == Some("pr")
+                && words
+                    .get(2)
+                    .copied()
+                    .is_some_and(|sub| matches!(sub, "checks" | "status")))
+    })
+}
+
+fn command_targets_pr(command: &str, steps: &[monocode_core::tool::CommandStep]) -> bool {
+    command_segments(command, steps).into_iter().any(|seg| {
+        let words = segment_words(seg);
+        let bin = words
+            .first()
+            .and_then(|w| w.rsplit('/').next())
+            .unwrap_or("");
+        bin == "gh" && words.get(1).copied() == Some("pr")
+    })
+}
+
+/// Recognize shell commands whose primary job is waiting or watching external state.
+fn waiting_command_activity(
+    command: &str,
+    steps: &[monocode_core::tool::CommandStep],
+) -> Option<LiveActivity> {
+    let segments = command_segments(command, steps);
+    let mut has_sleep = false;
+    let mut has_watch = false;
+    for seg in &segments {
+        let words = segment_words(seg);
+        let bin = words
+            .first()
+            .and_then(|w| w.rsplit('/').next())
+            .unwrap_or("");
+        match bin {
+            "gh" => {
+                let sub = words.get(1).copied().unwrap_or("");
+                let sub2 = words.get(2).copied().unwrap_or("");
+                let has_watch_flag = words.iter().any(|&w| w == "--watch" || w == "-w");
+                let has_auto_flag = words.contains(&"--auto");
+                if (sub == "run" && sub2 == "watch")
+                    || (sub == "pr" && sub2 == "checks" && has_watch_flag)
+                {
+                    return Some(LiveActivity::waiting("Waiting on CI…"));
+                }
+                if sub == "pr" && sub2 == "merge" && has_auto_flag {
+                    return Some(LiveActivity::waiting("Waiting on PR…"));
+                }
+            }
+            "sleep" => has_sleep = true,
+            "watch" => has_watch = true,
+            _ => {}
+        }
+    }
+    if has_sleep || has_watch {
+        if command_targets_ci(command, steps) {
+            return Some(LiveActivity::waiting("Waiting on CI…"));
+        }
+        if command_targets_pr(command, steps) {
+            return Some(LiveActivity::waiting("Waiting on PR…"));
+        }
+        return Some(LiveActivity::waiting(if has_sleep {
+            "Waiting for timer…"
+        } else {
+            "Waiting…"
+        }));
+    }
+    None
+}
+
+/// A status for a shell command the model did not describe.
+fn command_status(command: &str, steps: &[monocode_core::tool::CommandStep]) -> &'static str {
+    for seg in command_segments(command, steps) {
+        let words = segment_words(seg);
+        let bin = words
+            .first()
+            .and_then(|w| w.rsplit('/').next())
+            .unwrap_or("");
+        if matches!(bin, "" | "cd" | "export" | "set" | "echo") {
+            continue;
+        }
+        let sub = words.get(1).copied().unwrap_or("");
+        return match (bin, sub) {
+            ("gh", "pr") => "Looking at pull requests…",
+            ("gh", "issue") => "Looking at issues…",
+            ("gh", "run" | "workflow") => "Checking CI…",
+            ("gh", "search" | "repo") => "Searching GitHub…",
+            ("gh", _) => "Checking GitHub…",
+            ("git", _) => "Checking git…",
+            ("curl" | "wget", _) => "Fetching from the web…",
+            ("npm" | "bun" | "pnpm" | "yarn" | "cargo" | "make", _) => "Running a build…",
+            _ => "Running command…",
+        };
+    }
+    "Running command…"
 }
 /// `mcp__github__search_repositories` → "Search repositories…".
 fn mcp_status(name: &str) -> Option<String> {
@@ -804,6 +1084,10 @@ pub(crate) struct TranscriptView {
     model: String,
     active_provider_turn_id: Option<String>,
     started: Option<std::time::Instant>,
+    /// When the current live turn last received non-empty assistant prose.
+    last_assistant_text_at: Option<std::time::Instant>,
+    /// Set once a quiet hidden assistant message transitions from "Typing…" to waiting.
+    typing_staled: bool,
     elapsed: HashMap<usize, std::time::Duration>,
     outline: outline::Outline,
     pub(crate) list: ListState,
@@ -939,43 +1223,126 @@ impl TranscriptView {
         });
         view
     }
-    /// liveAgents.ts's toLiveAgent: the last turn's latest tool, as "Read
-    /// src/app.rs", when that turn was sent, and how long it ran once done.
-    pub(crate) fn live_turn(&self, cwd: &str) -> (Option<String>, Option<u64>, Option<u64>) {
+    /// liveAgents.ts's toLiveAgent: the last turn's latest tool or waiting state
+    /// (CI watch, timers, background tasks, subagents), when that turn was sent,
+    /// and how long it ran once done.
+    pub(crate) fn live_turn_activity(
+        &self,
+        cwd: &str,
+    ) -> (Option<LiveActivity>, Option<u64>, Option<u64>) {
         let Some(prompt) = self.source.iter().rposition(|r| r.first && r.is_prompt()) else {
             return (None, None, None);
         };
         let turn = (prompt + 1..self.source.len())
             .find(|&at| self.source[at].first)
             .unwrap_or(self.source.len());
-        let tool = (turn..self.source.len())
-            .rev()
-            .find(|&at| self.source[at].first && self.source[at].role == "tool")
-            .and_then(|at| {
-                let end = (at + 1..self.source.len())
-                    .find(|&i| self.source[i].first)
-                    .unwrap_or(self.source.len());
-                let text: String = self.source[at..end]
-                    .iter()
-                    .map(|r| r.text.as_str())
-                    .collect();
-                serde_json::from_str::<ToolCall>(&text).ok()
-            })
-            .map(|tool| {
-                let shown = tool.presentation_in(Some(cwd));
-                [shown.action, shown.target]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|label| !label.is_empty());
+        let activity = if self.streaming
+            && let Some(waiting) = self.session_waiting_activity_in(turn)
+        {
+            Some(LiveActivity::waiting(
+                waiting.label.trim_end_matches('…').to_owned(),
+            ))
+        } else {
+            (turn..self.source.len())
+                .rev()
+                .find(|&at| self.source[at].first && self.source[at].role == "tool")
+                .and_then(|at| self.parse_tool_at(at))
+                .map(|tool| {
+                    let shown = tool.presentation_in(Some(cwd));
+                    [shown.action, shown.target]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|label| !label.is_empty())
+                .map(LiveActivity::working)
+        };
         let duration = self
             .turns
             .get(&turn)
             .filter(|info| info.has_duration())
             .map(|info| info.duration_ms);
-        (tool, self.source[prompt].sent_at, duration)
+        (activity, self.source[prompt].sent_at, duration)
+    }
+    fn parse_tool_at(&self, at: usize) -> Option<ToolCall> {
+        let end = (at + 1..self.source.len())
+            .find(|&i| self.source[i].first)
+            .unwrap_or(self.source.len());
+        let text: String = self.source[at..end]
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect();
+        serde_json::from_str::<ToolCall>(&text).ok()
+    }
+    fn latest_running_tool_in(&self, start: usize) -> Option<ToolCall> {
+        (start..self.source.len())
+            .rev()
+            .filter(|&at| self.source[at].first && self.source[at].role == "tool")
+            .find_map(|at| {
+                let tool = self.parse_tool_at(at)?;
+                (tool.state == ToolState::Running).then_some(tool)
+            })
+    }
+    fn latest_async_wait_in(&self, start: usize) -> Option<LiveActivity> {
+        (start..self.source.len())
+            .rev()
+            .find(|&at| self.source[at].first && self.source[at].role == "tool")
+            .and_then(|at| self.parse_tool_at(at))
+            .and_then(|tool| async_wait_activity(&tool))
+    }
+    fn has_live_launch_in(&self, start: usize) -> bool {
+        self.run_launches(start, self.source.len())
+            .into_iter()
+            .any(|id| {
+                self.launches
+                    .get(&id)
+                    .is_some_and(|view| matches!(view.state, "working" | "input"))
+            })
+    }
+    fn session_waiting_activity_in(&self, turn: usize) -> Option<LiveActivity> {
+        if let Some(tool) = self.latest_running_tool_in(turn) {
+            let activity = tool_or_milestone_activity(&tool);
+            return (activity.kind == ActivityKind::Waiting).then_some(activity);
+        }
+        // Only treat a completed async wait tool as currently waiting if no
+        // non-assistant work superseded it.
+        let last_block = (turn..self.source.len())
+            .rev()
+            .find(|&at| self.source[at].first);
+        if let Some(at) = last_block
+            && self.source[at].role == "tool"
+            && let Some(wait) = self
+                .parse_tool_at(at)
+                .and_then(|tool| async_wait_activity(&tool))
+        {
+            return Some(wait);
+        }
+        None
+    }
+    /// Whether this live conversation is currently waiting on an external
+    /// event (CI watch, timer, background task, subagent, or silent open turn)
+    /// rather than actively working.
+    pub(crate) fn is_waiting(&self) -> bool {
+        if !self.streaming {
+            return false;
+        }
+        if self.mono {
+            return self
+                .mono_activity_info()
+                .is_some_and(|(_, activity)| activity.kind == ActivityKind::Waiting);
+        }
+        let Some(prompt) = self.source.iter().rposition(|r| r.first && r.is_prompt()) else {
+            return false;
+        };
+        let turn = (prompt + 1..self.source.len())
+            .find(|&at| self.source[at].first)
+            .unwrap_or(self.source.len());
+        self.session_waiting_activity_in(turn).is_some()
+    }
+    /// The Mono's current live activity label and kind, for dashboards/headers.
+    pub(crate) fn mono_live_activity(&self) -> Option<LiveActivity> {
+        self.mono_activity_info().map(|(_, activity)| activity)
     }
     /// Follow-ups delivered during a provider run share its original receipt.
     pub(crate) fn active_turn(&self) -> Option<usize> {
@@ -1195,15 +1562,21 @@ impl TranscriptView {
     /// The Mono signs its turn with its mascot and name, beside a live ticker.
     fn mono_turn_header(&self, turn: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         // Completion runs share the original turn's header.
-        let label = self
-            .mono_activity()
+        let activity = self
+            .mono_activity_info()
             .filter(|(group, _)| *group == turn)
-            .map(|(_, label)| label);
-        self.mono_header(turn, label, cx)
+            .map(|(_, activity)| activity);
+        self.mono_header(turn, activity, cx)
     }
-    /// The latest live activity, without relabeling a completed turn before
-    /// the next prompt arrives.
+    /// The latest live activity label, without relabeling a completed turn
+    /// before the next prompt arrives.
+    #[cfg(test)]
     fn mono_activity(&self) -> Option<(usize, String)> {
+        self.mono_activity_info()
+            .map(|(group, activity)| (group, activity.label))
+    }
+    /// The latest live activity with working vs. waiting classification.
+    fn mono_activity_info(&self) -> Option<(usize, LiveActivity)> {
         if !self.mono || !self.streaming || self.source.len() <= self.live_start {
             return None;
         }
@@ -1215,7 +1588,19 @@ impl TranscriptView {
         if latest < self.live_start && self.source[..latest].iter().any(Row::is_prompt) {
             return None;
         }
-        let typing = (latest..self.source.len())
+        let group = self.mono_group_start(latest);
+        let running_tool = self
+            .latest_running_tool_in(latest)
+            .map(|tool| tool_or_milestone_activity(&tool));
+        // A still-running wait (CI watch, timer, subagent) always beats hidden
+        // interim prose so the user sees what the Mono is actually waiting on.
+        if let Some(activity) = running_tool
+            .as_ref()
+            .filter(|a| a.kind == ActivityKind::Waiting)
+        {
+            return Some((group, activity.clone()));
+        }
+        let hidden_prose = (latest..self.source.len())
             .rev()
             .find(|&at| self.source[at].first)
             .is_some_and(|message| {
@@ -1225,27 +1610,81 @@ impl TranscriptView {
                         .any(|row| !row.text.trim().is_empty())
                     && self.mono_prose_hidden(message)
             });
-        let group = self.mono_group_start(latest);
-        Some((
-            group,
-            if typing {
-                "Typing…".into()
-            } else {
-                mono_work_label(&self.source, group)
-            },
-        ))
+        if hidden_prose {
+            let actively_typing = !self.typing_staled
+                && self
+                    .last_assistant_text_at
+                    .is_some_and(|at| at.elapsed() < TYPING_STALE);
+            if actively_typing {
+                return Some((group, LiveActivity::working("Typing…")));
+            }
+            if let Some(activity) = running_tool {
+                return Some((group, activity));
+            }
+            if self.has_live_launch_in(latest) {
+                return Some((group, LiveActivity::waiting("Waiting on subagent…")));
+            }
+            if let Some(wait) = self.latest_async_wait_in(latest) {
+                return Some((group, wait));
+            }
+            return Some((group, LiveActivity::waiting("Waiting…")));
+        }
+        if let Some(activity) = running_tool {
+            return Some((group, activity));
+        }
+        let last_block = (latest..self.source.len())
+            .rev()
+            .find(|&at| self.source[at].first);
+        if last_block.is_none_or(|at| self.source[at].role != "reasoning")
+            && self.has_live_launch_in(latest)
+        {
+            return Some((group, LiveActivity::waiting("Waiting on subagent…")));
+        }
+        Some((group, mono_work_activity(&self.source, group)))
     }
     fn mono_header(
         &self,
         turn: usize,
-        label: Option<String>,
+        activity: Option<LiveActivity>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let Some((mascot, color, name)) = self.mono_look.clone() else {
             return div().into_any_element();
         };
+        let waiting = activity
+            .as_ref()
+            .is_some_and(|a| a.kind == ActivityKind::Waiting);
         // As a model's "Worked for" line: the Mono's mascot on a tile, then
         // its name.
+        let tile = div()
+            .relative()
+            .flex_shrink_0()
+            .child(crate::tab_tile::mark_tile(
+                &crate::tab_tile::ACTIVITY_TILE,
+                crate::tab_tile::Face::Neutral,
+                crate::monos::avatar::portrait(
+                    self.mono_logo.as_deref(),
+                    &mascot,
+                    color,
+                    "idle",
+                    14.,
+                    true,
+                ),
+            ))
+            .when(waiting, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "mono-turn-waiting-dot".into())
+                        .absolute()
+                        .top(px(-2.))
+                        .right(px(-2.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(background_base())
+                        .bg(crate::card_surface::amber_ink()),
+                )
+            });
         let pill = div()
             .debug_selector(|| "mono-signature-pill".into())
             .flex()
@@ -1254,21 +1693,7 @@ impl TranscriptView {
             .max_w(px(320.))
             .items_center()
             .gap(px(8.))
-            .child(
-                crate::tab_tile::mark_tile(
-                    &crate::tab_tile::ACTIVITY_TILE,
-                    crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::portrait(
-                        self.mono_logo.as_deref(),
-                        &mascot,
-                        color,
-                        "idle",
-                        14.,
-                        true,
-                    ),
-                )
-                .flex_shrink_0(),
-            )
+            .child(tile)
             .child(div().min_w_0().truncate().child(name));
         div()
             .id(("mono-turn-header", turn))
@@ -1281,7 +1706,8 @@ impl TranscriptView {
             .line_height(px(20.))
             .text_color(content(0.5))
             .child(pill)
-            .when_some(label, |d, label| {
+            .when_some(activity, |d, activity| {
+                let waiting = activity.kind == ActivityKind::Waiting;
                 d.child(div().flex_shrink_0().text_color(content(0.25)).child("·"))
                     .child(
                         div()
@@ -1292,11 +1718,17 @@ impl TranscriptView {
                             .truncate()
                             .hover(|s| s.opacity(0.7))
                             .child(if cx.reduce_motion() {
-                                div().child(label).into_any_element()
+                                div()
+                                    .when(waiting, |d| {
+                                        d.text_color(crate::card_surface::amber_ink())
+                                    })
+                                    .child(activity.label)
+                                    .into_any_element()
                             } else {
-                                crate::activity::shimmer(
-                                    label,
+                                crate::activity::shimmer_tinted(
+                                    activity.label,
                                     self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                    waiting.then(crate::card_surface::amber_ink),
                                 )
                             })
                             .when(turn < self.source.len(), |d| {
@@ -2122,7 +2554,11 @@ impl TranscriptView {
                         .max_w(px(COLUMN))
                         .min_w_0()
                         .px(px(COLUMN_PAD))
-                        .child(self.mono_header(self.source.len(), Some("Thinking…".into()), cx)),
+                        .child(self.mono_header(
+                            self.source.len(),
+                            Some(LiveActivity::working("Thinking…")),
+                            cx,
+                        )),
                 )
             })
             .into_any_element()
@@ -2607,6 +3043,8 @@ impl TranscriptView {
             model: "Codex".into(),
             active_provider_turn_id: None,
             started: None,
+            last_assistant_text_at: None,
+            typing_staled: false,
             elapsed: HashMap::new(),
             outline: outline::Outline::default(),
             list: {
@@ -2710,6 +3148,8 @@ impl TranscriptView {
             HashSet::new()
         };
         self.streaming = streaming;
+        self.last_assistant_text_at = None;
+        self.typing_staled = false;
         if streaming {
             self.active_provider_turn_id = None;
             self.live_start = self.source.len();
@@ -2730,6 +3170,17 @@ impl TranscriptView {
                         .await;
                     let keep = this
                         .update(cx, |this, cx| {
+                            if this.streaming
+                                && this.mono
+                                && !this.typing_staled
+                                && this
+                                    .last_assistant_text_at
+                                    .is_some_and(|at| at.elapsed() >= TYPING_STALE)
+                            {
+                                this.typing_staled = true;
+                                cx.emit(ActivityStateChanged);
+                                cx.notify();
+                            }
                             // The working time redraws the whole transcript;
                             // skip it while the tab or the app is out of view.
                             if this.streaming && this.visible && crate::pulse::app_active(cx) {
@@ -2942,8 +3393,23 @@ impl TranscriptView {
             "transcript patches must be contiguous"
         );
         let known = self.source.len();
+        let mut assistant_text_grew = false;
+        let mut non_assistant_arrived = false;
         for (ix, row) in rows.into_iter().enumerate() {
             let ix = start + ix;
+            if self.streaming && ix >= self.live_start {
+                if row.role == "assistant" && !row.text.trim().is_empty() {
+                    let changed = ix >= self.source.len()
+                        || self.source[ix].role != "assistant"
+                        || self.source[ix].text != row.text;
+                    if changed {
+                        assistant_text_grew = true;
+                        non_assistant_arrived = false;
+                    }
+                } else if row.is_prompt() || matches!(row.role.as_str(), "tool" | "reasoning") {
+                    non_assistant_arrived = true;
+                }
+            }
             let bytes = row.text.capacity().saturating_add(row.role.capacity());
             if ix < self.source.len() {
                 let old = &self.source[ix];
@@ -2955,6 +3421,13 @@ impl TranscriptView {
                 self.source.push(row);
             }
             self.source_bytes = self.source_bytes.saturating_add(bytes);
+        }
+        if assistant_text_grew {
+            self.last_assistant_text_at = Some(Instant::now());
+            self.typing_staled = false;
+        } else if non_assistant_arrived {
+            self.last_assistant_text_at = None;
+            self.typing_staled = false;
         }
         self.visuals.retain(|&start, _| {
             self.source
@@ -6320,6 +6793,127 @@ mod mono_status_tests {
                 )
             ]),
             "Search repositories…"
+        );
+    }
+
+    fn tool_with_state(
+        name: &str,
+        input: serde_json::Value,
+        state: ToolState,
+        output: Option<&str>,
+    ) -> Row {
+        let mut call = ToolCall::new("t", name);
+        call.input = input.to_string();
+        call.state = state;
+        if let Some(output) = output {
+            call.output = output.into();
+        }
+        row("tool", &serde_json::to_string(&call).unwrap())
+    }
+
+    #[test]
+    fn waiting_activities_distinguish_ci_pr_timers_subagents_and_background_tasks() {
+        let prompt = row("user", "Merge PR #42 once checks pass");
+        let activity = |rows: Vec<Row>| mono_work_activity(&rows, 0);
+
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "run_command",
+                    serde_json::json!({"CommandLine":"gh pr checks 42 --watch"})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on CI…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "Bash",
+                    serde_json::json!({"command":"gh run watch 123456 --exit-status"})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on CI…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "Bash",
+                    serde_json::json!({"command":"sleep 30 && gh pr checks 42"})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on CI…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "Bash",
+                    serde_json::json!({"command":"gh pr merge 42 --auto --squash"})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on PR…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool("Bash", serde_json::json!({"command":"sleep 60"})),
+            ]),
+            LiveActivity::waiting("Waiting for timer…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "schedule",
+                    serde_json::json!({"DurationSeconds":120,"Prompt":"Check CI"})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting for timer…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool(
+                    "invoke_subagent",
+                    serde_json::json!({"Subagents":[{"Role":"CI Watcher"}]})
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on subagent…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool_with_state(
+                    "run_command",
+                    serde_json::json!({"CommandLine":"gh pr checks 42 --watch"}),
+                    ToolState::Completed,
+                    Some("Tool is running as a background task with task id: abc/task-1"),
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on CI…")
+        );
+        assert_eq!(
+            activity(vec![
+                prompt.clone(),
+                tool_with_state(
+                    "run_command",
+                    serde_json::json!({"CommandLine":"cargo build --release"}),
+                    ToolState::Completed,
+                    Some("Command sent to background with task id: abc/task-2"),
+                ),
+            ]),
+            LiveActivity::waiting("Waiting on background task…")
+        );
+        // Active non-waiting commands stay in Working state.
+        assert_eq!(
+            activity(vec![
+                prompt,
+                tool("Bash", serde_json::json!({"command":"cargo test"})),
+            ]),
+            LiveActivity::working("Running a build…")
         );
     }
 }

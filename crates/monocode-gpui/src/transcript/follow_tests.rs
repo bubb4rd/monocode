@@ -2860,3 +2860,74 @@ fn a_reinstalled_history_keeps_following_the_tail(cx: &mut TestAppContext) {
         assert!(consumed, "the suspended position is still pending");
     }
 }
+
+#[gpui::test]
+fn mono_waiting_tool_beats_hidden_prose_and_stale_typing_transitions_to_waiting(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let view = cx.new(|_| {
+        let mut view = TranscriptView::new();
+        view.mono_mode("robot", 0x9aa0a6, "MonoShip");
+        view
+    });
+    let mut watch = ToolCall::new("watch-1", "run_command");
+    watch.input = serde_json::json!({"CommandLine": "gh pr checks 42 --watch"}).to_string();
+    watch.state = ToolState::Running;
+    let watch_row = row("tool", &serde_json::to_string(&watch).unwrap());
+
+    view.update(cx, |view, cx| {
+        view.streaming(true, cx);
+        view.patch(
+            0,
+            vec![
+                row("user", "Merge PR #42 once CI is green"),
+                watch_row,
+                row("assistant", "Watching CI checks on PR #42 now."),
+            ],
+            cx,
+        );
+        // Even with fresh trailing hidden assistant prose, the still-running
+        // watch tool takes priority over "Typing…".
+        assert_eq!(
+            view.mono_live_activity(),
+            Some(LiveActivity::waiting("Waiting on CI…"))
+        );
+        assert!(view.is_waiting());
+    });
+
+    // Now simulate an async timer tool that completes immediately while the
+    // model emits an interim status line and then goes quiet waiting on wakeup.
+    let mut timer = ToolCall::new("timer-1", "schedule");
+    timer.input = serde_json::json!({"DurationSeconds": 120, "Prompt": "Recheck CI"}).to_string();
+    timer.state = ToolState::Completed;
+    let timer_row = row("tool", &serde_json::to_string(&timer).unwrap());
+
+    view.update(cx, |view, cx| {
+        view.patch(
+            1,
+            vec![
+                timer_row,
+                row("assistant", "Scheduled a timer to check GitHub CI."),
+            ],
+            cx,
+        );
+        // Fresh prose briefly shows Typing… (working).
+        assert_eq!(
+            view.mono_live_activity(),
+            Some(LiveActivity::working("Typing…"))
+        );
+        assert!(!view.is_waiting());
+
+        // Once prose stops streaming past TYPING_STALE, fall back to the
+        // completed async timer tool's waiting state instead of getting stuck
+        // on "Typing…".
+        view.last_assistant_text_at =
+            Some(Instant::now() - TYPING_STALE - std::time::Duration::from_secs(1));
+        assert_eq!(
+            view.mono_live_activity(),
+            Some(LiveActivity::waiting("Waiting for timer…"))
+        );
+        assert!(view.is_waiting());
+    });
+}

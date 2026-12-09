@@ -92,7 +92,7 @@ impl Monos {
                 let status = self
                     .chats
                     .get(&m.id)
-                    .map(|v| v.read(cx).mono_status())
+                    .map(|v| v.read(cx).mono_status(cx))
                     .unwrap_or("idle");
                 json!({
                     "id": m.id,

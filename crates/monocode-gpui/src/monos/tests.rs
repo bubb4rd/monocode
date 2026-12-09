@@ -2964,30 +2964,36 @@ fn photos_show_status_and_fall_back_to_the_mascot(cx: &mut TestAppContext) {
             "mono-photo",
             "mono-photo-fallback",
             "mono-photo-working",
+            "mono-photo-waiting",
             "mono-photo-needs-you",
         ]
         .map(|selector| visual.debug_bounds(selector))
     };
     // The mascot shows its own status.
-    assert_eq!(show(None, "needs-you"), [None; 4]);
+    assert_eq!(show(None, "needs-you"), [None; 5]);
 
-    let [shown, fallback, working, needs_you] = show(Some(photo.clone()), "idle");
+    let [shown, fallback, working, waiting, needs_you] = show(Some(photo.clone()), "idle");
     let shown = shown.unwrap();
     // A wide photo is cropped to the mascot's square.
     assert_eq!(shown.size, gpui::size(px(16.), px(16.)));
-    assert_eq!([fallback, working, needs_you], [None; 3]);
+    assert_eq!([fallback, working, waiting, needs_you], [None; 4]);
 
-    let [_, fallback, working, needs_you] = show(Some(photo.clone()), "working");
+    let [_, fallback, working, waiting, needs_you] = show(Some(photo.clone()), "working");
     let dot = working.unwrap();
-    assert_eq!([fallback, needs_you], [None; 2]);
+    assert_eq!([fallback, waiting, needs_you], [None; 3]);
     assert_eq!(dot.size, gpui::size(px(6.), px(6.)));
     assert_eq!(dot.right(), shown.right() + px(2.));
     assert_eq!(dot.top(), shown.top() - px(2.));
 
-    let [_, _, working, needs_you] = show(Some(photo), "needs-you");
-    assert!(working.is_none() && needs_you.is_some());
+    let [_, fallback, working, waiting, needs_you] = show(Some(photo.clone()), "waiting");
+    let wait_dot = waiting.unwrap();
+    assert_eq!([fallback, working, needs_you], [None; 3]);
+    assert_eq!(wait_dot.size, gpui::size(px(6.), px(6.)));
 
-    let [missing, fallback, _, needs_you] = show(Some(dir.join("gone.png")), "needs-you");
+    let [_, _, working, waiting, needs_you] = show(Some(photo), "needs-you");
+    assert!(working.is_none() && waiting.is_none() && needs_you.is_some());
+
+    let [missing, fallback, _, _, needs_you] = show(Some(dir.join("gone.png")), "needs-you");
     assert_eq!(missing, Some(shown));
     assert_eq!(fallback.unwrap().size, shown.size);
     assert!(

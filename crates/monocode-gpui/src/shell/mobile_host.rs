@@ -491,8 +491,12 @@ impl Shell {
                             let chat = chat.read(cx);
                             let rows = chat.transcript.read(cx).source_rows();
                             let last = turns::messages(rows).pop();
+                            let wire_status = match chat.mono_status(cx) {
+                                "waiting" => "working",
+                                s => s,
+                            };
                             json!({
-                                "status": chat.mono_status(),
+                                "status": wire_status,
                                 "busy": chat.busy,
                                 "harness": chat.summary.provider,
                                 "model": mobile_catalog::model_id(Kind::from_id(&chat.summary.provider), chat.mobile_model()),

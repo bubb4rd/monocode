@@ -18,6 +18,7 @@ struct LiveAgent {
     started_at: Option<u64>,
     duration_ms: Option<u64>,
     needs_approval: bool,
+    waiting: bool,
     done: bool,
 }
 
@@ -78,9 +79,16 @@ impl Shell {
                 if view.summary.archived || !(view.responding() || done) {
                     return None;
                 }
-                let (tool, started_at, duration_ms) =
-                    view.transcript.read(cx).live_turn(&view.summary.cwd);
+                let (live_activity, started_at, duration_ms) = view
+                    .transcript
+                    .read(cx)
+                    .live_turn_activity(&view.summary.cwd);
                 let needs_approval = view.needs_approval();
+                let waiting = !needs_approval
+                    && !done
+                    && live_activity
+                        .as_ref()
+                        .is_some_and(|a| a.kind == crate::transcript::ActivityKind::Waiting);
                 Some(LiveAgent {
                     id: *id,
                     cwd: view.summary.cwd.clone(),
@@ -91,11 +99,14 @@ impl Shell {
                     } else if done {
                         "Done".into()
                     } else {
-                        tool.unwrap_or_else(|| "Working".into())
+                        live_activity
+                            .map(|a| a.label)
+                            .unwrap_or_else(|| "Working".into())
                     },
                     started_at,
                     duration_ms: duration_ms.filter(|_| done),
                     needs_approval,
+                    waiting,
                     done,
                 })
             })
@@ -149,8 +160,13 @@ impl Shell {
         };
         let shown = agents.len() >= LIVE_AGENT_MIN;
         let collapsed = self.workspace.sidebar_activity_collapsed;
-        self.live_marks
-            .retain(|id, _| shown && !collapsed && agents.iter().any(|a| a.id == *id && !a.done));
+        self.live_marks.retain(|id, _| {
+            shown
+                && !collapsed
+                && agents
+                    .iter()
+                    .any(|a| a.id == *id && !a.done && !a.waiting && !a.needs_approval)
+        });
         let ticking =
             shown && !collapsed && agents.iter().any(|a| !a.done && a.started_at.is_some());
         let now = monocode_core::time::now_ms();
@@ -191,6 +207,10 @@ impl Shell {
         let count = agents.len();
         let extra = count.saturating_sub(LIVE_AGENT_CAP);
         let expanded = self.live_agents_expanded;
+        let all_waiting = agents.iter().any(|a| a.waiting)
+            && !agents
+                .iter()
+                .any(|a| !a.done && !a.waiting && !a.needs_approval);
         let area_icons: Vec<_> = if collapsed {
             unique_working_areas(&agents, LIVE_AGENT_AREA_ICON_CAP)
                 .into_iter()
@@ -210,25 +230,35 @@ impl Shell {
                 .map(|agent| self.live_agent_card(agent, now, cx))
                 .collect()
         };
-        let dot = crate::pulse::looping(
-            "live-agents-pulse",
-            std::time::Duration::from_secs(2),
-            crate::pulse::Rate::Half,
-            |phase| {
-                // Smooth cosine pulse between 0.45 and 1.0; phase 0 (reduced motion) is 1.0.
-                let alpha = 0.725 + 0.275 * (phase * std::f32::consts::TAU).cos();
-                let accent = accent_color();
-                div()
-                    .size(px(6.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(accent)
-                    .shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), accent).blur_radius(px(8.)),
-                    ])
-                    .opacity(alpha)
-            },
-        );
+        let dot: AnyElement = if all_waiting {
+            div()
+                .size(px(6.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(crate::card_surface::amber_ink())
+                .into_any_element()
+        } else {
+            crate::pulse::looping(
+                "live-agents-pulse",
+                std::time::Duration::from_secs(2),
+                crate::pulse::Rate::Half,
+                |phase| {
+                    // Smooth cosine pulse between 0.45 and 1.0; phase 0 (reduced motion) is 1.0.
+                    let alpha = 0.725 + 0.275 * (phase * std::f32::consts::TAU).cos();
+                    let accent = accent_color();
+                    div()
+                        .size(px(6.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(accent)
+                        .shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), accent).blur_radius(px(8.)),
+                        ])
+                        .opacity(alpha)
+                },
+            )
+            .into_any_element()
+        };
         let toggle_label = if collapsed {
             format!("Expand working agents ({count})")
         } else {
@@ -404,6 +434,10 @@ impl Shell {
             icon("check", 12.)
                 .text_color(rgb(EMERALD))
                 .into_any_element()
+        } else if agent.waiting {
+            icon("clock", 12.)
+                .text_color(crate::card_surface::amber_ink())
+                .into_any_element()
         } else {
             let provider = agent.provider.clone();
             let mark = self
@@ -484,6 +518,8 @@ impl Shell {
                         rgb(AMBER).into()
                     } else if agent.done {
                         rgb(EMERALD).into()
+                    } else if agent.waiting {
+                        crate::card_surface::amber_ink()
                     } else {
                         content(0.5)
                     })
@@ -531,6 +567,7 @@ mod tests {
             started_at: Some(1_000),
             duration_ms: None,
             needs_approval: false,
+            waiting: false,
             done: false,
         }
     }
@@ -607,6 +644,53 @@ mod tests {
         window
             .update(visual, |shell, _, _| {
                 assert!(!shell.workspace.sidebar_activity_collapsed);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn live_agents_reports_waiting_ci_watch_session(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, b) = super::super::tests::window(cx);
+        let mut watch = monocode_core::tool::ToolCall::new("watch-1", "run_command");
+        watch.input = serde_json::json!({"CommandLine": "gh pr checks 42 --watch"}).to_string();
+        watch.state = monocode_core::tool::ToolState::Running;
+        let watch_json = serde_json::to_string(&watch).unwrap();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = true;
+                    session.transcript.update(cx, |transcript, cx| {
+                        transcript.streaming(true, cx);
+                        transcript.patch(
+                            0,
+                            vec![
+                                monocode_core::transcript::Row {
+                                    role: "user".into(),
+                                    text: "Wait for PR checks".into(),
+                                    first: true,
+                                    sent_at: Some(1_000),
+                                },
+                                monocode_core::transcript::Row {
+                                    role: "tool".into(),
+                                    text: watch_json.clone(),
+                                    first: true,
+                                    sent_at: None,
+                                },
+                            ],
+                            cx,
+                        );
+                    });
+                });
+                shell.sessions[&b].update(cx, |session, _| {
+                    session.busy = true;
+                });
+                let agents = shell.live_agents(cx);
+                let watched = agents.iter().find(|agent| agent.id == a).unwrap();
+                assert!(watched.waiting);
+                assert_eq!(watched.activity, "Waiting on CI");
+                let other = agents.iter().find(|agent| agent.id == b).unwrap();
+                assert!(!other.waiting);
             })
             .unwrap();
     }

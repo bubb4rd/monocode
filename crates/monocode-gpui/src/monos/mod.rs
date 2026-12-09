@@ -529,13 +529,15 @@ impl Monos {
         let state = self
             .chats
             .get(&mono.id)
-            .map(|chat| chat.read(cx).mono_status())
+            .map(|chat| chat.read(cx).mono_status(cx))
             .unwrap_or("idle");
         let status = match state {
             "working" => "Working",
+            "waiting" => "Waiting",
             "needs-you" => "Needs you",
             _ => "Idle",
         };
+        let amber = crate::card_surface::amber_ink();
         div()
             .id("original-mono-title")
             .debug_selector(|| "original-mono-title".into())
@@ -563,9 +565,21 @@ impl Monos {
                     .debug_selector(|| "original-mono-status".into())
                     .flex_shrink_0()
                     .text_size(px(12.))
-                    .font_weight(gpui::FontWeight::NORMAL)
+                    .font_weight(if state == "waiting" {
+                        gpui::FontWeight::MEDIUM
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .when(state == "waiting", |d| {
+                        d.px(px(7.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(amber.opacity(0.14))
+                    })
                     .text_color(if state == "needs-you" {
                         accent_color()
+                    } else if state == "waiting" {
+                        amber
                     } else {
                         content(0.45)
                     })
@@ -1339,10 +1353,10 @@ impl Monos {
             self.save(cx);
         }
     }
-    fn mono_rail_state<'a>(&self, id: &str, cx: &'a App) -> &'a str {
+    fn mono_rail_state(&self, id: &str, cx: &App) -> &'static str {
         self.chats
             .get(id)
-            .map(|v| v.read(cx).mono_status())
+            .map(|v| v.read(cx).mono_status(cx))
             .unwrap_or("idle")
     }
     fn mono_rail_unread(&self, mono: &Mono, cx: &App) -> usize {
@@ -1456,13 +1470,7 @@ impl Monos {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                .bg(if state == "working" {
-                                    visible_indicator_color(mono.color, background_base())
-                                } else if state == "needs-you" {
-                                    accent_color()
-                                } else {
-                                    content(0.3)
-                                }),
+                                .bg(avatar::status_fill(state, mono.color)),
                         )
                     }),
             )
@@ -1631,13 +1639,17 @@ impl Monos {
                     summary.working += 1;
                     summary.working_color.get_or_insert(mono.color);
                 }
+                "waiting" => summary.waiting += 1,
                 "needs-you" => summary.needs_you += 1,
                 _ => {}
             }
             summary.unread += self.mono_rail_unread(mono, cx);
         }
-        summary.has_attention =
-            collapsed && (summary.working > 0 || summary.needs_you > 0 || summary.unread > 0);
+        summary.has_attention = collapsed
+            && (summary.working > 0
+                || summary.waiting > 0
+                || summary.needs_you > 0
+                || summary.unread > 0);
         summary
     }
     fn render_compact_others_toggle(&self, others: &[Mono], cx: &mut Context<Self>) -> AnyElement {
@@ -1651,6 +1663,9 @@ impl Monos {
         if collapsed {
             if summary.working > 0 {
                 parts.push(format!("{} working", summary.working));
+            }
+            if summary.waiting > 0 {
+                parts.push(format!("{} waiting", summary.waiting));
             }
             if summary.needs_you > 0 {
                 parts.push(format!("{} needs you", summary.needs_you));
@@ -1726,7 +1741,7 @@ impl Monos {
                 )
             })
             .when(
-                collapsed && (summary.working > 0 || summary.needs_you > 0),
+                collapsed && (summary.working > 0 || summary.waiting > 0 || summary.needs_you > 0),
                 |d| {
                     d.child(
                         div()
@@ -1750,6 +1765,17 @@ impl Monos {
                                                 .unwrap_or(monocode_core::mono::COLORS_MONO[0]),
                                             background_base(),
                                         )),
+                                )
+                            })
+                            .when(summary.waiting > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "mono-rail-others-waiting".into())
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
+                                        .bg(crate::card_surface::amber_ink()),
                                 )
                             })
                             .when(summary.needs_you > 0, |d| {
@@ -1860,7 +1886,10 @@ impl Monos {
                 )
                 .when(
                     collapsed
-                        && (summary.working > 0 || summary.needs_you > 0 || summary.unread > 0),
+                        && (summary.working > 0
+                            || summary.waiting > 0
+                            || summary.needs_you > 0
+                            || summary.unread > 0),
                     |d| {
                         d.child(
                             div()
@@ -1880,6 +1909,15 @@ impl Monos {
                                                     .unwrap_or(monocode_core::mono::COLORS_MONO[0]),
                                                 background_base(),
                                             )),
+                                    )
+                                })
+                                .when(summary.waiting > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(|| "mono-rail-others-waiting".into())
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(crate::card_surface::amber_ink()),
                                     )
                                 })
                                 .when(summary.needs_you > 0, |d| {
@@ -2277,6 +2315,7 @@ impl gpui::Render for Monos {
 pub(super) struct CollapsedMonosSummary {
     pub working: usize,
     pub working_color: Option<u32>,
+    pub waiting: usize,
     pub needs_you: usize,
     pub unread: usize,
     pub any_active: bool,
@@ -2315,6 +2354,9 @@ pub(super) fn mono_header_toggle_aria_label(
         parts.push(format!("{others_count} hidden"));
         if summary.working > 0 {
             parts.push(format!("{} working", summary.working));
+        }
+        if summary.waiting > 0 {
+            parts.push(format!("{} waiting", summary.waiting));
         }
         if summary.needs_you > 0 {
             parts.push(format!("{} needs you", summary.needs_you));
