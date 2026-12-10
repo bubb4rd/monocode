@@ -10,6 +10,11 @@ use std::{
 /// Images sent as image blocks, and files in one upload to another machine.
 pub const MAX_ATTACHMENTS: usize = 20;
 pub const MAX_EMBED_BYTES: u64 = 20 * 1024 * 1024;
+/// Longest pixel edge for provider wire image payloads. Originals on disk stay
+/// untouched for inline preview and lightbox viewing.
+pub const MAX_WIRE_IMAGE_SIDE: u32 = 900;
+pub const WIRE_JPEG_QUALITY: u8 = 78;
+const WIRE_REENCODE_MIN_BYTES: usize = 128 * 1024;
 const MAX_INLINE_BYTES: usize = 128 * 1024;
 const MAX_CONTEXT_BYTES: usize = 512 * 1024;
 
@@ -546,6 +551,107 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
 pub fn image_data(path: &Path) -> Result<String, String> {
     use base64::Engine;
     Ok(base64::engine::general_purpose::STANDARD.encode(read_image(path)?))
+}
+/// Encode a local image for provider wire payloads, downscaling oversized
+/// static images to `<= MAX_WIRE_IMAGE_SIDE` (JPEG when opaque, PNG when
+/// alpha is used). Full-resolution files on disk are never modified.
+pub fn wire_image_data(
+    path: &Path,
+    original_mime: &'static str,
+) -> Result<(&'static str, String), String> {
+    use base64::Engine;
+    let raw = read_image(path)?;
+    let (mime, bytes) = optimize_wire_image(raw, original_mime);
+    Ok((
+        mime,
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+    ))
+}
+fn decode_wire_image(
+    raw: &[u8],
+    original_mime: &'static str,
+) -> Option<(bool, image::DynamicImage)> {
+    use image::{metadata::Orientation, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+    if original_mime == "image/gif" {
+        return None;
+    }
+    let mut reader = ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .ok()?;
+    if reader.format() == Some(ImageFormat::Gif) {
+        return None;
+    }
+    if (original_mime == "image/webp" || reader.format() == Some(ImageFormat::WebP))
+        && image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(raw))
+            .is_ok_and(|decoder| decoder.has_animation())
+    {
+        return None;
+    }
+
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits.clone());
+
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let needs_resize = width.max(height) > MAX_WIRE_IMAGE_SIDE;
+    if !needs_resize && raw.len() <= WIRE_REENCODE_MIN_BYTES {
+        return None;
+    }
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    decoded.apply_orientation(orientation);
+    Some((needs_resize, decoded))
+}
+fn optimize_wire_image(raw: Vec<u8>, original_mime: &'static str) -> (&'static str, Vec<u8>) {
+    let Some((needs_resize, decoded)) = decode_wire_image(&raw, original_mime) else {
+        return (original_mime, raw);
+    };
+    let processed = if needs_resize {
+        decoded.resize(
+            MAX_WIRE_IMAGE_SIDE,
+            MAX_WIRE_IMAGE_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        decoded
+    };
+    let (wire_mime, encoded) = if image_has_transparency(&processed) {
+        let mut out = std::io::Cursor::new(Vec::new());
+        if processed
+            .write_to(&mut out, image::ImageFormat::Png)
+            .is_err()
+        {
+            return (original_mime, raw);
+        }
+        ("image/png", out.into_inner())
+    } else {
+        let mut out = Vec::new();
+        let encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, WIRE_JPEG_QUALITY);
+        if processed.into_rgb8().write_with_encoder(encoder).is_err() {
+            return (original_mime, raw);
+        }
+        ("image/jpeg", out)
+    };
+    if !needs_resize && encoded.len() >= raw.len() {
+        return (original_mime, raw);
+    }
+    (wire_mime, encoded)
+}
+fn image_has_transparency(img: &image::DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    match img.as_rgba8() {
+        Some(rgba) => rgba.pixels().any(|p| p.0[3] < 255),
+        None => img.to_rgba8().pixels().any(|p| p.0[3] < 255),
+    }
 }
 /// Never reads past the embed limit, whatever the file's size.
 pub fn read_image(path: &Path) -> Result<Vec<u8>, String> {
@@ -1109,5 +1215,125 @@ mod tests {
         assert!(problem.unwrap().starts_with("2 pasted images were not"));
         let all = [&existing[..], &saved].concat();
         assert_eq!(embedded_images(&all).len(), 2);
+    }
+    #[test]
+    fn wire_image_downscales_retina_png_to_jpeg_without_touching_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("retina.png");
+        let mut img = image::RgbImage::new(2560, 1440);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8]);
+        }
+        img.save(&path).unwrap();
+        let original_bytes = std::fs::read(&path).unwrap();
+
+        let (mime, b64) = wire_image_data(&path, "image/png").unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let decoded_bytes = decode_image_data(&b64).unwrap();
+        assert!(decoded_bytes.len() < 150 * 1024);
+        assert!(decoded_bytes.len() * 4 < original_bytes.len());
+        let wire_img = image::load_from_memory(&decoded_bytes).unwrap();
+        assert_eq!(wire_img.width(), MAX_WIRE_IMAGE_SIDE);
+        assert_eq!(wire_img.height(), 506);
+        // Full-res file on disk must stay untouched.
+        assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+    }
+    #[test]
+    fn wire_image_preserves_alpha_and_leaves_small_images_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha_path = temp.path().join("alpha.png");
+        let mut alpha = image::RgbaImage::new(1600, 1200);
+        for (x, y, px) in alpha.enumerate_pixels_mut() {
+            *px = image::Rgba([(x % 255) as u8, (y % 255) as u8, 120, 128]);
+        }
+        alpha.save(&alpha_path).unwrap();
+        let (mime, b64) = wire_image_data(&alpha_path, "image/png").unwrap();
+        assert_eq!(mime, "image/png");
+        let resized = image::load_from_memory(&decode_image_data(&b64).unwrap()).unwrap();
+        assert_eq!(resized.width(), MAX_WIRE_IMAGE_SIDE);
+        assert!(image_has_transparency(&resized));
+
+        let small_path = temp.path().join("small.png");
+        image::RgbImage::new(400, 300).save(&small_path).unwrap();
+        let small_raw = std::fs::read(&small_path).unwrap();
+        let (small_mime, small_b64) = wire_image_data(&small_path, "image/png").unwrap();
+        assert_eq!(small_mime, "image/png");
+        assert_eq!(decode_image_data(&small_b64).unwrap(), small_raw);
+    }
+    #[test]
+    fn wire_image_applies_exif_orientation_when_reencoding() {
+        use image::{codecs::jpeg::JpegEncoder, ImageEncoder};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("portrait.jpg");
+        // Little-endian TIFF header with one IFD entry: orientation 6 (90° CW).
+        let exif = [
+            0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0,
+            0,
+        ];
+        // Stored landscape 1200x600 (left half red, right half blue) -> displays upright 600x1200.
+        let stored = image::RgbImage::from_fn(1200, 600, |x, _| {
+            image::Rgb(if x < 600 { [240, 0, 0] } else { [0, 0, 240] })
+        });
+        let mut encoder = JpegEncoder::new(std::fs::File::create(&path).unwrap());
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder.encode_image(&stored).unwrap();
+
+        let (mime, b64) = wire_image_data(&path, "image/jpeg").unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let wire = image::load_from_memory(&decode_image_data(&b64).unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(wire.dimensions(), (450, MAX_WIRE_IMAGE_SIDE));
+        assert!(wire.get_pixel(225, 100)[0] > 200, "top should stay red");
+        assert!(wire.get_pixel(225, 800)[2] > 200, "bottom should stay blue");
+    }
+    #[test]
+    fn wire_image_preserves_animated_webp_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("anim.webp");
+        // Encode a 1x1 lossless WebP and wrap its VP8L chunk inside a 1200x1200 animated WebP.
+        let mut single = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1, 1)
+            .write_to(&mut single, image::ImageFormat::WebP)
+            .unwrap();
+        let single = single.into_inner();
+        let vp8l_offset = single
+            .windows(4)
+            .position(|w| w == b"VP8L")
+            .expect("single-frame WebP should contain VP8L chunk");
+        let vp8l_chunk = &single[vp8l_offset..];
+
+        let mut anmf_payload = Vec::with_capacity(16 + vp8l_chunk.len());
+        // x=0, y=0 (3 bytes each), width-1=0, height-1=0 (3 bytes each), duration=100ms (3 bytes), flags=0 (1 byte)
+        anmf_payload.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0]);
+        anmf_payload.extend_from_slice(vp8l_chunk);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(b"WEBP");
+        // VP8X: flags=0x02 (animation), canvas=1200x1200 (1199 = 0x04af)
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[0x02, 0, 0, 0, 0xaf, 0x04, 0x00, 0xaf, 0x04, 0x00]);
+        // ANIM: bg=0, loop_count=0
+        body.extend_from_slice(b"ANIM");
+        body.extend_from_slice(&6u32.to_le_bytes());
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        // ANMF frame
+        body.extend_from_slice(b"ANMF");
+        body.extend_from_slice(&(anmf_payload.len() as u32).to_le_bytes());
+        body.extend_from_slice(&anmf_payload);
+        if anmf_payload.len() % 2 == 1 {
+            body.push(0);
+        }
+
+        let mut webp = Vec::with_capacity(8 + body.len());
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        webp.extend_from_slice(&body);
+        std::fs::write(&path, &webp).unwrap();
+
+        let (mime, b64) = wire_image_data(&path, "image/webp").unwrap();
+        assert_eq!(mime, "image/webp");
+        assert_eq!(decode_image_data(&b64).unwrap(), webp);
     }
 }
