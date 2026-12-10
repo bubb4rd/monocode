@@ -199,7 +199,7 @@ pub(crate) mod cg {
 
                 // Unpremultiply translucent pixels so GPUI straight-alpha BGRA
                 // matches `image::RgbaImage`. Opaque pixels (a == 255) skip math.
-                for px in buffer.chunks_exact_mut(4) {
+                for px in buffer.as_chunks_mut::<4>().0 {
                     let a = px[3];
                     if a > 0 && a < 255 {
                         let a32 = u32::from(a);
