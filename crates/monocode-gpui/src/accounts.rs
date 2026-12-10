@@ -103,6 +103,11 @@ impl Key {
         (!self.billing.is_empty()).then(|| format!("{}/", self.billing))
     }
 }
+/// The first retry after a failed usage fetch; later ones double.
+const FAILED_RETRY: Duration = Duration::from_secs(30);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(900);
+const RESET_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+
 #[derive(Clone, Default)]
 pub(crate) struct Cached {
     pub snapshot: Option<Snapshot>,
@@ -111,6 +116,8 @@ pub(crate) struct Cached {
     pub attempted: Option<Instant>,
     pub generation: u64,
     pub queued: bool,
+    /// Failed fetches in a row, for the retry backoff.
+    pub failures: u32,
 }
 impl Cached {
     pub(crate) fn complete(&mut self, result: Result<Snapshot, FetchError>) {
@@ -119,14 +126,29 @@ impl Cached {
             Ok(snapshot) => {
                 self.snapshot = Some(snapshot);
                 self.error = None;
+                self.failures = 0;
             }
             Err(error) => {
                 if error.unavailable {
                     self.snapshot = None;
                 }
                 self.error = Some(error);
+                self.failures = self.failures.saturating_add(1);
             }
         }
+    }
+    /// A fetch that failed for a passing reason (a timeout, a busy CLI), with
+    /// nothing earlier to show, is retried on a short backoff rather than
+    /// after the full refresh interval: one bad start must not leave the
+    /// footer saying "usage unavailable" for a quarter of an hour. Sign-in
+    /// and no-subscription answers keep the normal interval.
+    fn retry_after(&self) -> Option<Duration> {
+        (self.snapshot.is_none() && self.error.as_ref().is_some_and(|e| !e.unavailable)).then(
+            || {
+                (FAILED_RETRY * 2u32.saturating_pow(self.failures.saturating_sub(1).min(5)))
+                    .min(REFRESH_INTERVAL)
+            },
+        )
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -467,11 +489,12 @@ impl Accounts {
                     .is_some_and(|at| at > s.updated_at && at <= usage::now_ms())
             })
         });
-        if !force
-            && state
-                .attempted
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(if reset { 300 } else { 900 }))
-        {
+        let interval = state.retry_after().unwrap_or(if reset {
+            RESET_REFRESH_INTERVAL
+        } else {
+            REFRESH_INTERVAL
+        });
+        if !force && state.attempted.is_some_and(|at| at.elapsed() < interval) {
             return;
         }
         state.fetching = true;
@@ -1244,5 +1267,50 @@ mod tests {
                 Some((Tone::Exhausted, "Exhausted".into()))
             );
         });
+    }
+
+    #[test]
+    fn failed_fetch_without_snapshot_retries_with_exponential_backoff() {
+        let mut cached = Cached::default();
+        assert_eq!(cached.retry_after(), None);
+
+        // No subscription / sign-in required is an answer, not a passing failure.
+        cached.complete(Err(FetchError {
+            message: "No usage.".into(),
+            unavailable: true,
+        }));
+        assert_eq!(cached.retry_after(), None);
+
+        // Passing failure without prior snapshot backs off 30s -> 60s -> 120s ... capped at 900s.
+        let mut cached = Cached::default();
+        cached.complete(Err(FetchError {
+            message: "Antigravity usage request timed out.".into(),
+            unavailable: false,
+        }));
+        assert_eq!(cached.retry_after(), Some(FAILED_RETRY));
+        cached.complete(Err(FetchError {
+            message: "busy".into(),
+            unavailable: false,
+        }));
+        assert_eq!(cached.retry_after(), Some(FAILED_RETRY * 2));
+        for _ in 0..10 {
+            cached.complete(Err(FetchError {
+                message: "busy".into(),
+                unavailable: false,
+            }));
+        }
+        assert_eq!(cached.retry_after(), Some(REFRESH_INTERVAL));
+
+        // A succeeding fetch clears failure count and reverts to normal refresh interval.
+        cached.complete(Ok(Snapshot::default()));
+        assert_eq!(cached.failures, 0);
+        assert_eq!(cached.retry_after(), None);
+
+        // A passing failure while showing a stale snapshot keeps normal interval.
+        cached.complete(Err(FetchError {
+            message: "offline".into(),
+            unavailable: false,
+        }));
+        assert_eq!(cached.retry_after(), None);
     }
 }
