@@ -1,7 +1,7 @@
 //! Translate the same planned local images into each transport's wire format.
 //! Images over the embed budget are already path references in the prompt.
 use super::*;
-use crate::composer::{embedded_images, image_data};
+use crate::composer::{embedded_images, wire_image_data};
 impl Request {
     pub(super) fn codex_input(&self) -> Value {
         // Codex reads and embeds the file itself, so the budget still applies.
@@ -20,7 +20,8 @@ impl Request {
         }
         let mut blocks = vec![json!({"type":"text","text":prompt})];
         for (path, mime) in images {
-            blocks.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":image_data(path)?}}));
+            let (wire_mime, data) = wire_image_data(path, mime)?;
+            blocks.push(json!({"type":"image","source":{"type":"base64","media_type":wire_mime,"data":data}}));
         }
         Ok(json!(blocks))
     }
@@ -36,7 +37,8 @@ impl Request {
         embedded_images(&self.settings.attachments)
             .into_iter()
             .map(|(path, mime)| {
-                Ok(json!({"type":"image","mimeType":mime,"data":image_data(path)?}))
+                let (wire_mime, data) = wire_image_data(path, mime)?;
+                Ok(json!({"type":"image","mimeType":wire_mime,"data":data}))
             })
             .collect()
     }
@@ -118,5 +120,31 @@ mod tests {
         request.settings.attachments = vec![sized("gone.png", 3)];
         std::fs::remove_file(&request.settings.attachments[0]).unwrap();
         assert!(request.claude_content("Look").is_err());
+    }
+    #[test]
+    fn transports_emit_downscaled_jpeg_mime_for_large_opaque_png() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("screen.png");
+        let mut img = image::RgbImage::new(1800, 1200);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]);
+        }
+        img.save(&path).unwrap();
+        let mut request = Request {
+            kind: Kind::Claude,
+            binary: "unused".into(),
+            cwd: temp.path().into(),
+            prompt: "Check".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings::default(),
+        };
+        request.settings.attachments.push(path);
+        let claude = request.claude_content("Check").unwrap();
+        assert_eq!(claude[1]["source"]["media_type"], "image/jpeg");
+        let acp = request.acp_content().unwrap();
+        assert_eq!(acp[1]["mimeType"], "image/jpeg");
+        let pi = request.pi_images().unwrap();
+        assert_eq!(pi[0]["mimeType"], "image/jpeg");
     }
 }

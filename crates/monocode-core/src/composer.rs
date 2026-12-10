@@ -10,6 +10,11 @@ use std::{
 /// Images sent as image blocks, and files in one upload to another machine.
 pub const MAX_ATTACHMENTS: usize = 20;
 pub const MAX_EMBED_BYTES: u64 = 20 * 1024 * 1024;
+/// Longest pixel edge for provider wire image payloads. Originals on disk stay
+/// untouched for inline preview and lightbox viewing.
+pub const MAX_WIRE_IMAGE_SIDE: u32 = 900;
+pub const WIRE_JPEG_QUALITY: u8 = 78;
+const WIRE_REENCODE_MIN_BYTES: usize = 128 * 1024;
 const MAX_INLINE_BYTES: usize = 128 * 1024;
 const MAX_CONTEXT_BYTES: usize = 512 * 1024;
 
@@ -546,6 +551,62 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
 pub fn image_data(path: &Path) -> Result<String, String> {
     use base64::Engine;
     Ok(base64::engine::general_purpose::STANDARD.encode(read_image(path)?))
+}
+/// Encode a local image for provider wire payloads, downscaling oversized
+/// static images to `<= MAX_WIRE_IMAGE_SIDE` (JPEG when opaque, PNG when
+/// alpha is used). Full-resolution files on disk are never modified.
+pub fn wire_image_data(
+    path: &Path,
+    original_mime: &'static str,
+) -> Result<(&'static str, String), String> {
+    use base64::Engine;
+    let raw = read_image(path)?;
+    let (mime, bytes) = optimize_wire_image(raw, original_mime);
+    Ok((mime, base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+fn optimize_wire_image(raw: Vec<u8>, original_mime: &'static str) -> (&'static str, Vec<u8>) {
+    if original_mime == "image/gif" {
+        return (original_mime, raw);
+    }
+    let Ok(decoded) = image::load_from_memory(&raw) else {
+        return (original_mime, raw);
+    };
+    let long = decoded.width().max(decoded.height());
+    let needs_resize = long > MAX_WIRE_IMAGE_SIDE;
+    if !needs_resize && raw.len() <= WIRE_REENCODE_MIN_BYTES {
+        return (original_mime, raw);
+    }
+    let processed = if needs_resize {
+        decoded.resize(
+            MAX_WIRE_IMAGE_SIDE,
+            MAX_WIRE_IMAGE_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        decoded
+    };
+    let (wire_mime, encoded) = if image_has_transparency(&processed) {
+        let mut out = std::io::Cursor::new(Vec::new());
+        if processed.write_to(&mut out, image::ImageFormat::Png).is_err() {
+            return (original_mime, raw);
+        }
+        ("image/png", out.into_inner())
+    } else {
+        let mut out = Vec::new();
+        let encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, WIRE_JPEG_QUALITY);
+        if processed.into_rgb8().write_with_encoder(encoder).is_err() {
+            return (original_mime, raw);
+        }
+        ("image/jpeg", out)
+    };
+    if !needs_resize && encoded.len() >= raw.len() {
+        return (original_mime, raw);
+    }
+    (wire_mime, encoded)
+}
+fn image_has_transparency(img: &image::DynamicImage) -> bool {
+    img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] < 255)
 }
 /// Never reads past the embed limit, whatever the file's size.
 pub fn read_image(path: &Path) -> Result<Vec<u8>, String> {
@@ -1109,5 +1170,49 @@ mod tests {
         assert!(problem.unwrap().starts_with("2 pasted images were not"));
         let all = [&existing[..], &saved].concat();
         assert_eq!(embedded_images(&all).len(), 2);
+    }
+    #[test]
+    fn wire_image_downscales_retina_png_to_jpeg_without_touching_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("retina.png");
+        let mut img = image::RgbImage::new(2560, 1440);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8]);
+        }
+        img.save(&path).unwrap();
+        let original_bytes = std::fs::read(&path).unwrap();
+
+        let (mime, b64) = wire_image_data(&path, "image/png").unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let decoded_bytes = decode_image_data(&b64).unwrap();
+        assert!(decoded_bytes.len() < 150 * 1024);
+        assert!(decoded_bytes.len() * 4 < original_bytes.len());
+        let wire_img = image::load_from_memory(&decoded_bytes).unwrap();
+        assert_eq!(wire_img.width(), MAX_WIRE_IMAGE_SIDE);
+        assert_eq!(wire_img.height(), 506);
+        // Full-res file on disk must stay untouched.
+        assert_eq!(std::fs::read(&path).unwrap(), original_bytes);
+    }
+    #[test]
+    fn wire_image_preserves_alpha_and_leaves_small_images_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let alpha_path = temp.path().join("alpha.png");
+        let mut alpha = image::RgbaImage::new(1600, 1200);
+        for (x, y, px) in alpha.enumerate_pixels_mut() {
+            *px = image::Rgba([(x % 255) as u8, (y % 255) as u8, 120, 128]);
+        }
+        alpha.save(&alpha_path).unwrap();
+        let (mime, b64) = wire_image_data(&alpha_path, "image/png").unwrap();
+        assert_eq!(mime, "image/png");
+        let resized = image::load_from_memory(&decode_image_data(&b64).unwrap()).unwrap();
+        assert_eq!(resized.width(), MAX_WIRE_IMAGE_SIDE);
+        assert!(image_has_transparency(&resized));
+
+        let small_path = temp.path().join("small.png");
+        image::RgbImage::new(400, 300).save(&small_path).unwrap();
+        let small_raw = std::fs::read(&small_path).unwrap();
+        let (small_mime, small_b64) = wire_image_data(&small_path, "image/png").unwrap();
+        assert_eq!(small_mime, "image/png");
+        assert_eq!(decode_image_data(&small_b64).unwrap(), small_raw);
     }
 }
