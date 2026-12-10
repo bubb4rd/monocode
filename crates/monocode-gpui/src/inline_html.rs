@@ -271,7 +271,7 @@ pub(crate) fn encode_render_image_png(image: &RenderImage) -> Option<Vec<u8>> {
     }
     let bgra = image.as_bytes(0)?;
     let mut rgba = bgra.to_vec();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let mut out = Vec::new();
