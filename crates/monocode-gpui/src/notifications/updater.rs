@@ -343,12 +343,17 @@ fn check_local_git(config: &LocalGitConfig) -> Result<Option<LocalGitUpdate>, St
         }
     }
 
-    if let Ok(head_sha) = git_stdout(&config.repo_root, &["rev-parse", "--verify", "HEAD"])
+    // The installer builds HEAD for local updates. A feature branch (especially
+    // after a squash merge) can have unique commits without advancing the build.
+    if git_stdout(&config.repo_root, &["symbolic-ref", "--quiet", "HEAD"]).ok()
+        == Some(format!("refs/heads/{}", config.branch))
+        && let Ok(head_sha) = git_stdout(&config.repo_root, &["rev-parse", "--verify", "HEAD"])
         && head_sha != config.built_sha
+        && rev_list_count(&config.repo_root, &head_sha, &config.built_sha) == Some(0)
     {
-        let head_ahead = rev_list_count(&config.repo_root, &config.built_sha, "HEAD");
+        let head_ahead = rev_list_count(&config.repo_root, &config.built_sha, &head_sha);
         if head_ahead.is_some_and(|n| n > 0) {
-            let summary = git_stdout(&config.repo_root, &["log", "-1", "--format=%s", "HEAD"])
+            let summary = git_stdout(&config.repo_root, &["log", "-1", "--format=%s", &head_sha])
                 .unwrap_or_default();
             return Ok(Some(LocalGitUpdate {
                 target_short_sha: head_sha.chars().take(8).collect(),
@@ -1604,6 +1609,13 @@ mod tests {
         // Up to date initially.
         assert_eq!(check_local_git(&config).unwrap(), None);
 
+        // An unrelated checkout must never be offered as an app update.
+        run_git(&work, &["switch", "-c", "feature"]);
+        std::fs::write(work.join("README.md"), "feature").unwrap();
+        run_git(&work, &["commit", "-am", "Feature work"]);
+        assert_eq!(check_local_git(&config).unwrap(), None);
+        run_git(&work, &["switch", "main"]);
+
         // Local commit ahead of built_sha is detected without remote push.
         std::fs::write(work.join("README.md"), "v2 local\n").unwrap();
         run_git(&work, &["add", "README.md"]);
@@ -1642,6 +1654,17 @@ mod tests {
             remote_update.row_label(),
             format!("2 new commits ({})", remote_update.target_short_sha)
         );
+
+        // The installed remote build and local main have diverged. Neither
+        // side of the history should be offered repeatedly after installation.
+        let installed = LocalGitConfig {
+            built_sha: remote_update.target_sha,
+            built_short_sha: remote_update.target_short_sha,
+            ..config
+        };
+        assert_eq!(check_local_git(&installed).unwrap(), None);
+        run_git(&work, &["switch", "feature"]);
+        assert_eq!(check_local_git(&installed).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }
