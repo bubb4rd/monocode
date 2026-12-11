@@ -7,9 +7,100 @@ use crate::{
     theme::*,
 };
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
-use monocode_core::provider::Kind;
+use monocode_core::{accounts::Profile, catalog, provider::Kind};
+use std::path::PathBuf;
+
+pub(in crate::settings) type CatalogLoader =
+    fn(Kind, &Profile) -> Result<Vec<catalog::Model>, String>;
+
+pub(in crate::settings) struct ProviderCatalog {
+    profile: Profile,
+    binary: PathBuf,
+    models: Vec<(String, String)>,
+    // Dropping the task on account, binary or section changes cancels delivery.
+    loading: Option<gpui::Task<()>>,
+    failed: bool,
+}
+
+impl ProviderCatalog {
+    fn description(&self) -> String {
+        if self.loading.is_some() && self.models.is_empty() {
+            return "Loading models…".into();
+        }
+        if self.failed {
+            return if self.models.is_empty() {
+                "Couldn’t load models. Reopen Providers to retry.".into()
+            } else {
+                "Showing cached models. Refresh failed.".into()
+            };
+        }
+        let count = self.models.len();
+        format!(
+            "{count} {} available.",
+            if count == 1 { "model" } else { "models" }
+        )
+    }
+}
+
+fn model_choices(kind: Kind, models: Vec<catalog::Model>) -> Vec<(String, String)> {
+    models
+        .into_iter()
+        .map(|model| {
+            let label = crate::pickers::model_display_name(kind, &model.id, &model.name);
+            (model.id, label.to_string())
+        })
+        .collect()
+}
 
 impl SettingsView {
+    fn load_provider_catalog(
+        &mut self,
+        kind: Kind,
+        binary: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = self.ctx.profiles.get(&kind).cloned().unwrap_or_default();
+        if self
+            .provider_catalogs
+            .get(&kind)
+            .is_some_and(|entry| entry.profile == profile && entry.binary == binary)
+        {
+            return;
+        }
+        let models = model_choices(
+            kind,
+            catalog::cached_models_for(kind, &profile).unwrap_or_default(),
+        );
+        let load = self.catalog_loader;
+        let account = profile.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { load(kind, &account) });
+        let task = cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.provider_catalogs.get_mut(&kind) {
+                    entry.loading = None;
+                    match result {
+                        Ok(models) => entry.models = model_choices(kind, models),
+                        Err(_) => entry.failed = true,
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        self.provider_catalogs.insert(
+            kind,
+            ProviderCatalog {
+                profile,
+                binary: binary.to_owned(),
+                models,
+                loading: Some(task),
+                failed: false,
+            },
+        );
+    }
+
     fn add_provider_button(
         &self,
         id: &'static str,
@@ -377,11 +468,15 @@ impl SettingsView {
             let locked = scope != "global" && globally_hidden;
             let visible = !globally_hidden
                 && !project.is_some_and(|p| p.hidden.iter().any(|id| id == kind.id()));
+            if let Some(binary) = installed {
+                self.load_provider_catalog(kind, binary, cx);
+            } else {
+                self.provider_catalogs.remove(&kind);
+            }
             let models = self
-                .ctx
-                .catalogs
-                .get(kind.id())
-                .cloned()
+                .provider_catalogs
+                .get(&kind)
+                .map(|entry| entry.models.clone())
                 .unwrap_or_default();
             let selected_model = project
                 .and_then(|p| p.models.get(kind.id()))
@@ -556,14 +651,10 @@ impl SettingsView {
                 }))
                 .into_any_element(),
             );
-            let description = installed
-                .map(|_| {
-                    format!(
-                        "{} {} available.",
-                        models.len(),
-                        if models.len() == 1 { "model" } else { "models" }
-                    )
-                })
+            let description = self
+                .provider_catalogs
+                .get(&kind)
+                .map(ProviderCatalog::description)
                 .unwrap_or_else(|| kind.unavailable_hint());
             clis.push(self.row(None, index == 0, label, Some(description.into()), controls));
         }
@@ -588,7 +679,7 @@ impl SettingsView {
             }
         }
         // Any installed harness that can write one-off text, with the models
-        // its sessions have listed; the harness default when none are loaded.
+        // its account has listed; the harness default when none are loaded.
         let mut background = vec![(
             "auto".to_owned(),
             SharedString::from("Automatic"),
@@ -602,19 +693,26 @@ impl SettingsView {
             {
                 continue;
             }
-            match self.ctx.catalogs.get(kind.id()).filter(|m| !m.is_empty()) {
-                Some(models) => background.extend(models.iter().map(|(id, name)| {
-                    (
+            let before = background.len();
+            if let Some(entry) = self.provider_catalogs.get(&kind) {
+                for (id, name) in &entry.models {
+                    // omp forbids the local extension alongside --no-tools in text-only runs.
+                    if kind == Kind::Omp && id.starts_with("local-") {
+                        continue;
+                    }
+                    background.push((
                         format!("{}:{id}", kind.id()),
                         SharedString::from(format!("{} · {name}", kind.label())),
                         Some(provider_icon(kind.id(), 14.).into_any_element()),
-                    )
-                })),
-                None => background.push((
+                    ));
+                }
+            }
+            if background.len() == before {
+                background.push((
                     format!("{}:", kind.id()),
                     SharedString::from(format!("{} · Default model", kind.label())),
                     Some(provider_icon(kind.id(), 14.).into_any_element()),
-                )),
+                ));
             }
         }
         let background_value = p

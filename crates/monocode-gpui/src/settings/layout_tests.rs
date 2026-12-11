@@ -213,6 +213,19 @@ fn providers_page_hides_uninstalled_and_lets_users_add_and_remove_elements(
     let window = window(Section::Providers, cx);
     window
         .update(cx, |view, _, cx| {
+            // No open conversations. Discovery should still populate each installed CLI.
+            view.catalog_loader = |kind, _| {
+                if kind == Kind::Antigravity {
+                    return Err("offline".into());
+                }
+                Ok(vec![
+                    serde_json::from_value(serde_json::json!({
+                        "id":"example", "name":"Example", "efforts":[], "fast":false,
+                        "thinking":false, "default":true, "tiers":[]
+                    }))
+                    .unwrap(),
+                ])
+            };
             view.discovery.binaries = Kind::ALL
                 .into_iter()
                 .map(|kind| {
@@ -227,6 +240,10 @@ fn providers_page_hides_uninstalled_and_lets_users_add_and_remove_elements(
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(size(px(1200.), px(1600.)));
     visual.run_until_parked();
+
+    assert!(visual.debug_bounds("settings-select-claude").is_some());
+    assert!(visual.debug_bounds("settings-select-codex").is_some());
+    assert!(visual.debug_bounds("settings-select-antigravity").is_none());
 
     // Installed providers appear; uninstalled ones (Devin, Grok, Cursor, etc.) are omitted.
     assert!(

@@ -55,6 +55,9 @@ impl SettingsView {
 
     fn save_local_models(&mut self, cx: &mut Context<Self>) {
         self.local_models.error = local_models::save(&self.local_models.config).err();
+        if self.local_models.error.is_none() {
+            self.provider_catalogs.retain(|kind, _| !kind.is_pi());
+        }
         cx.notify();
     }
 

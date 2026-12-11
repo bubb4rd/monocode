@@ -18,7 +18,6 @@ impl Shell {
             })
             .collect();
         archived.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-        let mut catalogs = HashMap::new();
         let active = self
             .monos
             .as_ref()
@@ -37,8 +36,8 @@ impl Shell {
                 (
                     kind,
                     crate::accounts::get(cx)
-                        .map(|center| center.read(cx).selected(kind, &self.workspace.project).id)
-                        .unwrap_or_else(|| monocode_core::accounts::DEFAULT.into()),
+                        .map(|center| center.read(cx).selected(kind, &self.workspace.project))
+                        .unwrap_or_default(),
                 )
             })
             .collect();
@@ -46,23 +45,8 @@ impl Shell {
             let v = active.read(cx);
             profiles.insert(
                 Kind::from_id(&v.summary.provider),
-                v.settings.account.id.clone(),
+                v.settings.account.clone(),
             );
-        }
-        for session in active.iter().chain(self.sessions.values()) {
-            let session = session.read(cx);
-            if profiles.get(&Kind::from_id(&session.summary.provider))
-                != Some(&session.settings.account.id)
-            {
-                continue;
-            }
-            if catalogs.contains_key(&session.summary.provider) {
-                continue;
-            }
-            let models = session.settings_models();
-            if !models.is_empty() {
-                catalogs.insert(session.summary.provider.clone(), models);
-            }
         }
         let (harness_checking, harness_status) =
             self.notification_state.harness.read(cx).settings_status();
@@ -110,7 +94,7 @@ impl Shell {
                         .collect()
                 })
                 .unwrap_or_default(),
-            catalogs,
+            profiles,
             classic: self.workspace.classic_layout,
             new_layout_boxy: self.workspace.new_layout_boxy,
             cwd: self.workspace.project.clone(),

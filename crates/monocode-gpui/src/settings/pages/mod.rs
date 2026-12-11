@@ -20,6 +20,7 @@ pub(super) use connections::ConnectionsState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use local_models::LocalModelsState;
 pub(super) use mobile::MobileState;
+pub(super) use providers::{CatalogLoader, ProviderCatalog};
 
 use super::{Section, SettingsView};
 use gpui::{AnyElement, Context, Window};
