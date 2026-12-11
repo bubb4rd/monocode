@@ -695,6 +695,7 @@ impl SettingsView {
                 Some(cli_action),
                 clis,
             ),
+            self.local_models_group(cx),
             self.group(
                 None,
                 false,

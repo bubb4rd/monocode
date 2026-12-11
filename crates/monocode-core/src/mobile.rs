@@ -14,4 +14,4 @@ pub use host::{
     Status, WatchStart,
 };
 pub use monocode_mobile_link::Address;
-pub use network::{Mesh, Route, TailnetPhone, Tailscale};
+pub use network::{tailnet_peers, Mesh, Route, TailnetPeer, TailnetPhone, Tailscale};

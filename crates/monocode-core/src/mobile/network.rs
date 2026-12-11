@@ -353,9 +353,89 @@ pub(super) fn tailscale(locals: &[Local]) -> Tailscale {
     }
 }
 
+/// Another computer on this tailnet that could be serving models.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetPeer {
+    /// The MagicDNS name without its trailing dot, else an IPv4 address.
+    pub host: String,
+    pub name: String,
+}
+
+/// Online, non-phone peers of a running tailnet. Empty when Tailscale is off.
+pub fn tailnet_peers() -> Vec<TailnetPeer> {
+    let limit = Duration::from_secs(3);
+    tailscale_binaries()
+        .iter()
+        .find_map(|binary| output(binary, &["status", "--json"], limit))
+        .map(|json| parse_peers(&json))
+        .unwrap_or_default()
+}
+
+fn parse_peers(json: &[u8]) -> Vec<TailnetPeer> {
+    let Ok(status) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    if status["BackendState"] != "Running" {
+        return Vec::new();
+    }
+    let mut peers: Vec<TailnetPeer> = status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|peer| peer["Online"] == true)
+        .filter(|peer| !matches!(peer["OS"].as_str(), Some("iOS" | "android")))
+        .filter_map(|peer| {
+            let dns = peer["DNSName"]
+                .as_str()
+                .map(|name| name.trim_end_matches('.'))
+                .filter(|name| !name.is_empty());
+            let ip = peer["TailscaleIPs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|ip| ip.as_str()?.parse::<IpAddr>().ok())
+                .find(IpAddr::is_ipv4);
+            let host = dns.map(str::to_owned).or(ip.map(|ip| ip.to_string()))?;
+            let name = peer["HostName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .or_else(|| Some(dns?.split('.').next()?.to_owned()))
+                .unwrap_or_else(|| host.clone());
+            Some(TailnetPeer { host, name })
+        })
+        .collect();
+    peers.sort_by(|a, b| a.name.cmp(&b.name));
+    peers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailnet_peers_are_online_computers_only() {
+        let json = br#"{"BackendState":"Running","Peer":{
+            "a":{"OS":"linux","HostName":"gpu-box","DNSName":"gpu-box.tail.ts.net.","TailscaleIPs":["100.90.1.3"],"Online":true},
+            "b":{"OS":"iOS","HostName":"iphone","DNSName":"iphone.tail.ts.net.","Online":true},
+            "c":{"OS":"windows","HostName":"old","DNSName":"old.tail.ts.net.","Online":false},
+            "d":{"OS":"macOS","HostName":"","DNSName":"","TailscaleIPs":["fd7a:115c:a1e0::4","100.90.1.4"],"Online":true}}}"#;
+        assert_eq!(
+            parse_peers(json),
+            vec![
+                TailnetPeer {
+                    host: "100.90.1.4".into(),
+                    name: "100.90.1.4".into()
+                },
+                TailnetPeer {
+                    host: "gpu-box.tail.ts.net".into(),
+                    name: "gpu-box".into()
+                },
+            ]
+        );
+        let stopped = br#"{"BackendState":"Stopped","Peer":{"a":{"Online":true,"DNSName":"x."}}}"#;
+        assert!(parse_peers(stopped).is_empty());
+    }
 
     fn local(name: &str, ip: &str) -> Local {
         Local {

@@ -269,6 +269,7 @@ impl SettingsView {
                     | "empty-session-games"
                     | "show-remaining-usage"
                     | "mask-emails"
+                    | "local-models-tailnet"
                     | "claude-hooks"
                     | "claude-entrypoint"
                     | "monos-enabled"
