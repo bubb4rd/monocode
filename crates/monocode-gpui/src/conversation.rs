@@ -283,22 +283,6 @@ impl Conversation {
         }
         self.settings.worktree_cwd.clone()
     }
-    pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
-        self.catalog
-            .iter()
-            .map(|model| {
-                (
-                    model.id.clone(),
-                    model_display_name(
-                        Kind::from_id(&self.summary.provider),
-                        &model.id,
-                        &model.name,
-                    )
-                    .to_string(),
-                )
-            })
-            .collect()
-    }
     pub(crate) fn set_classic_layout(&mut self, classic: bool, cx: &mut Context<Self>) {
         if self.classic_layout != classic {
             self.classic_layout = classic;

@@ -59,7 +59,7 @@ pub(crate) struct SettingsContext {
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
-    pub catalogs: HashMap<String, Vec<(String, String)>>,
+    pub profiles: HashMap<monocode_core::provider::Kind, monocode_core::accounts::Profile>,
     pub inbox_connections: HashMap<String, (bool, String)>,
     /// Mobile access, or `None` when this desktop cannot offer it.
     pub mobile: Option<monocode_core::mobile::Status>,
@@ -86,7 +86,7 @@ impl PartialEq for SettingsContext {
             && self.projects == other.projects
             && self.sessions == other.sessions
             && self.quick_error == other.quick_error
-            && self.catalogs == other.catalogs
+            && self.profiles == other.profiles
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
             && self.mobile_invite == other.mobile_invite
@@ -246,6 +246,8 @@ pub(crate) struct SettingsView {
     mcp_remove_scopes: HashMap<String, String>,
     mcp_busy: bool,
     mcp_health: Option<Task<()>>,
+    catalog_loader: pages::CatalogLoader,
+    provider_catalogs: HashMap<monocode_core::provider::Kind, pages::ProviderCatalog>,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
@@ -426,6 +428,8 @@ impl SettingsView {
             mcp_remove_scopes: HashMap::new(),
             mcp_busy: false,
             mcp_health: None,
+            catalog_loader: monocode_core::catalog::models_for,
+            provider_catalogs: HashMap::new(),
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
@@ -552,6 +556,7 @@ impl SettingsView {
             self.management_generation += 1;
             self.leave_mobile(cx);
             self.leave_connections(cx);
+            self.provider_catalogs.clear();
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);

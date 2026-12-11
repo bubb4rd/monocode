@@ -22,6 +22,17 @@ pub(super) struct State {
     catalog_models: HashMap<String, Value>,
 }
 
+// omp resolves --model before our local provider extension is ready.
+// Select these models through set_model after get_state instead.
+fn deferred_omp_model(request: &Request) -> bool {
+    request.kind == Kind::Omp
+        && !request.settings.text_only
+        && request
+            .model
+            .as_deref()
+            .is_some_and(|model| model.starts_with("local-"))
+}
+
 pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
     command.args(["--mode", "rpc"]);
     if probe || request.settings.text_only {
@@ -59,7 +70,9 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
             .split_once('/')
             .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
     }) {
-        command.args(["--model", model]);
+        if !deferred_omp_model(request) {
+            command.args(["--model", model]);
+        }
     }
     // Explicit `-e` paths still load under `--no-extensions`, but omp refuses
     // `-e` beside `--no-tools`; its text-only turns go without local servers.
@@ -386,17 +399,12 @@ impl Protocol {
                     }
                     let model = &v["data"]["model"];
                     self.pi.window = model["contextWindow"].as_u64();
-                    if let (Some(provider), Some(id)) =
-                        (model["provider"].as_str(), model["id"].as_str())
-                    {
-                        events.push(Event::Model(format!("{provider}/{id}")));
-                    }
                     let selected = self
                         .request
                         .model
                         .as_deref()
                         .and_then(|model| model.split_once('/'));
-                    if self.request.kind == Kind::Pi
+                    if (self.request.kind == Kind::Pi || deferred_omp_model(&self.request))
                         && selected.is_some_and(|(provider, id)| {
                             !provider.is_empty()
                                 && !id.is_empty()
@@ -412,6 +420,11 @@ impl Protocol {
                             stdin,
                         )?;
                     } else {
+                        if let (Some(provider), Some(id)) =
+                            (model["provider"].as_str(), model["id"].as_str())
+                        {
+                            events.push(Event::Model(format!("{provider}/{id}")));
+                        }
                         self.pi_thinking(stdin)?;
                     }
                 }
@@ -776,6 +789,47 @@ mod tests {
             settings: Default::default(),
         })
     }
+    #[test]
+    fn omp_local_model_is_selected_before_prompting() {
+        let mut p = protocol(Kind::Omp);
+        p.request.model = Some("local-tailnet/qwen:latest".into());
+        let mut cmd = Command::new("omp");
+        configure(&mut cmd, &p.request, false);
+        assert!(!cmd.get_args().any(|arg| arg == "--model"));
+        let mut out = Vec::new();
+        p.pi_start(&mut out).unwrap();
+        out.clear();
+        let events = p
+            .frame(
+                json!({"type":"response","id":"native-state","success":true,
+            "data":{"model":{"provider":"other","id":"default"}}}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::Model(_))));
+        let frames: Vec<Value> = serde_json::Deserializer::from_slice(&out)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let select = frames.iter().find(|f| f["type"] == "set_model").unwrap();
+        assert_eq!(select["provider"], "local-tailnet");
+        assert_eq!(select["modelId"], "qwen:latest");
+        assert!(!frames.iter().any(|f| f["type"] == "prompt"));
+        out.clear();
+        assert!(p
+            .frame(
+                json!({"type":"response","id":select["id"],"success":false,"error":"missing"}),
+                &mut out
+            )
+            .is_err());
+        assert!(out.is_empty());
+
+        p.request.model = Some("openai/gpt".into());
+        let mut cmd = Command::new("omp");
+        configure(&mut cmd, &p.request, false);
+        assert!(cmd.get_args().any(|arg| arg == "--model"));
+    }
+
     #[test]
     fn prompt_acknowledgements_do_not_finish_a_turn_and_retries_are_kept_alive() {
         for kind in [Kind::Pi, Kind::Omp] {
