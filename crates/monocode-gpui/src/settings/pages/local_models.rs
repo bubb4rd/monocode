@@ -9,7 +9,7 @@ use crate::{
     theme::*,
 };
 use gpui::{AnyElement, Context, Role, SharedString, Task, div, prelude::*, px, rgb};
-use monocode_core::local_models::{self, Config, Source};
+use monocode_core::local_models::{self, Config};
 
 const URL: &str = "local-model-url";
 const KEY: &str = "local-model-key";
@@ -184,10 +184,7 @@ impl SettingsView {
             Some("local-models-tailnet"),
             true,
             "Search my tailnet",
-            Some(
-                "Also check your other online Tailscale computers on the usual model server ports."
-                    .into(),
-            ),
+            Some("Check other computers on your tailnet.".into()),
             vec![self.toggle(
                 "local-models-tailnet",
                 "Search my tailnet",
@@ -248,19 +245,14 @@ impl SettingsView {
             rows.push(note(if scanning {
                 "Looking for model servers…"
             } else {
-                "No servers found. Start Ollama, LM Studio, llama.cpp, vLLM, Jan or KoboldCpp, or add an address."
+                "No servers found."
             }));
         }
         for (ix, endpoint) in endpoints.into_iter().enumerate() {
             let on = endpoint.enabled;
-            let place = match endpoint.source {
-                Source::Local => "This computer",
-                Source::Tailnet => "Tailnet",
-                Source::Manual => "Added",
-            };
             let count = match endpoint.models.len() {
-                1 => "1 model".to_owned(),
-                n => format!("{n} models"),
+                1 => "1 model available.".to_owned(),
+                n => format!("{n} models available."),
             };
             rows.push(
                 div()
@@ -288,7 +280,7 @@ impl SettingsView {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(content(0.45))
-                                    .child(format!("{place} · {} · {count}", endpoint.base_url)),
+                                    .child(count),
                             ),
                     )
                     .child(
@@ -349,10 +341,7 @@ impl SettingsView {
             Some("local-models"),
             false,
             "Local models",
-            Some(
-                "Use models from Ollama, LM Studio and other OpenAI-compatible servers in Pi and omp. Switched-on servers appear in their model pickers. Agents need models that support tool calling, such as Qwen 3, Llama 3.1 or gpt-oss."
-                    .into(),
-            ),
+            Some("Use Ollama and other OpenAI-compatible servers in Pi and omp.".into()),
             Some(action),
             rows,
         )
