@@ -271,6 +271,8 @@ fn augmented_path() -> OsString {
 
 fn git_command(repo_root: &Path) -> Command {
     let mut cmd = Command::new("git");
+    // Without this, Windows flashes a console window for every update check.
+    monocode_core::process::configure_child(&mut cmd);
     cmd.arg("-C")
         .arg(repo_root)
         .env("GIT_TERMINAL_PROMPT", "0")
