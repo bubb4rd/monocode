@@ -816,13 +816,12 @@ mod tests {
         assert_eq!(select["modelId"], "qwen:latest");
         assert!(!frames.iter().any(|f| f["type"] == "prompt"));
         out.clear();
-        assert!(
-            p.frame(
+        assert!(p
+            .frame(
                 json!({"type":"response","id":select["id"],"success":false,"error":"missing"}),
                 &mut out
             )
-            .is_err()
-        );
+            .is_err());
         assert!(out.is_empty());
 
         p.request.model = Some("openai/gpt".into());
@@ -889,13 +888,12 @@ mod tests {
         assert_eq!(tool.output, "failed");
         assert_eq!(tool.state, ToolState::Failed);
         p.frame(json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Unauthorized"}}),&mut out).unwrap();
-        assert!(
-            p.frame(
+        assert!(p
+            .frame(
                 json!({"type":"response","id":"native-stats","success":true,"data":{}}),
                 &mut out
             )
             .unwrap_err()
-            .contains("Unauthorized")
-        );
+            .contains("Unauthorized"));
     }
 }
