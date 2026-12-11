@@ -6,6 +6,7 @@
 use crate::provider::Kind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -70,6 +71,7 @@ static WRITE: Mutex<()> = Mutex::new(());
 /// so a file from an older build always matches the saved settings.
 pub fn init(data_dir: &Path) {
     let _ = ROOT.set(data_dir.join("local-models"));
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = write_extension(&load());
 }
 
@@ -93,8 +95,8 @@ pub fn save(config: &Config) -> Result<(), String> {
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())? + "\n";
         write_atomic(&root.join("config.json"), text.as_bytes())?;
+        write_extension(config)?;
     }
-    write_extension(config)?;
     crate::catalog::invalidate_all(Kind::Pi);
     crate::catalog::invalidate_all(Kind::Omp);
     Ok(())
@@ -120,7 +122,6 @@ fn write_extension(config: &Config) -> Result<(), String> {
     let Some(path) = extension_path() else {
         return Ok(());
     };
-    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     if !config.endpoints.iter().any(|e| e.enabled) {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
@@ -131,18 +132,36 @@ fn write_extension(config: &Config) -> Result<(), String> {
     write_atomic(&path, extension_source(config).as_bytes())
 }
 
+// A launch can read a replaced extension after apply returns. Bind each
+// variable to the full server URL so a reused slot cannot redirect its key.
+fn key_env(ix: usize, endpoint: &Endpoint) -> String {
+    format!(
+        "{KEY_ENV}{ix}_{:x}",
+        Sha256::digest(endpoint.base_url.as_bytes())
+    )
+}
+
 /// Add the extension and any API keys to a Pi or omp launch.
 pub fn apply(kind: Kind, command: &mut Command) {
     if !kind.is_pi() {
         return;
     }
-    let Some(path) = extension_path().filter(|path| path.exists()) else {
+    let Some(path) = extension_path() else {
         return;
     };
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let config = load();
+    // A failed save can leave an older extension beside a newer config.
+    if !config.endpoints.iter().any(|e| e.enabled)
+        || std::fs::read_to_string(&path).ok().as_deref()
+            != Some(extension_source(&config).as_str())
+    {
+        return;
+    }
     command.arg("-e").arg(path);
-    for (ix, endpoint) in load().endpoints.iter().filter(|e| e.enabled).enumerate() {
+    for (ix, endpoint) in config.endpoints.iter().filter(|e| e.enabled).enumerate() {
         if let Some(key) = endpoint.api_key.as_deref().filter(|key| !key.is_empty()) {
-            command.env(format!("{KEY_ENV}{ix}"), key);
+            command.env(key_env(ix, endpoint), key);
         }
     }
 }
@@ -181,7 +200,7 @@ fn extension_source(config: &Config) -> String {
                 "id": provider_id(endpoint, &mut taken),
                 "name": endpoint.label,
                 "baseUrl": endpoint.base_url,
-                "keyEnv": has_key.then(|| format!("{KEY_ENV}{ix}")),
+                "keyEnv": has_key.then(|| key_env(ix, endpoint)),
                 "models": endpoint.models,
             })
         })
@@ -476,7 +495,7 @@ mod tests {
         let source = extension_source(&config);
         assert!(source.contains(r#""id": "local-ollama""#));
         assert!(source.contains(r#""id": "local-ollama-on-gpu-box""#));
-        assert!(source.contains(r#""keyEnv": "MONOCODE_LOCAL_MODEL_KEY_1""#));
+        assert!(source.contains(&key_env(1, &config.endpoints[2])));
         assert!(!source.contains("LM Studio"));
         assert!(!source.contains("secret"));
     }
