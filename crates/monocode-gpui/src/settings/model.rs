@@ -460,6 +460,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
     ),
     (
+        "local-models",
+        Section::Providers,
+        "Local models",
+        "ollama lm studio llama.cpp vllm jan koboldcpp openai compatible self-hosted endpoint server pi omp offline",
+    ),
+    (
+        "local-models-tailnet",
+        Section::Providers,
+        "Search my tailnet",
+        "tailscale tailnet remote gpu local models server",
+    ),
+    (
         "background-model",
         Section::Providers,
         "Background model",
