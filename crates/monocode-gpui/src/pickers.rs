@@ -268,6 +268,61 @@ mod model_label_tests {
             .unwrap();
         (window, picks, events)
     }
+    #[gpui::test]
+    fn omp_shortlist_keeps_personal_choices_and_searches_the_full_catalog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let choice = |id: &str| crate::settings::ModelChoice {
+            provider: "omp".into(),
+            model: Some(id.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![choice("cloud/star")],
+                recent_models: vec![choice("cloud/recent")],
+                ..Default::default()
+            })
+        });
+        let (window, _, _events) = rendered_picker(
+            cx,
+            Kind::Omp,
+            "",
+            &[
+                "cloud/old",
+                "cloud/current",
+                "cloud/recent",
+                "cloud/star",
+                "local-tailnet/qwen:latest",
+                "local-tailnet/nomic-embed-text:latest",
+            ],
+        );
+        window
+            .update(cx, |list, _, cx| {
+                list.current = Some("cloud/current".into());
+                let ids = |list: &ModelList, cx: &gpui::App| {
+                    list.entries(cx)
+                        .into_iter()
+                        .filter_map(|e| e.id)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    ids(list, cx),
+                    [
+                        "cloud/recent",
+                        "cloud/current",
+                        "cloud/star",
+                        "local-tailnet/qwen:latest"
+                    ]
+                );
+                list.show_all_omp = true;
+                assert_eq!(ids(list, cx).len(), 6);
+                list.show_all_omp = false;
+                list.search
+                    .update(cx, |input, cx| input.set_text("CLOUD/OLD".into(), cx));
+                assert_eq!(ids(list, cx), ["cloud/old"]);
+            })
+            .unwrap();
+    }
     /// Debug selectors are `'static`; leaking a few test strings is fine.
     fn star(ix: usize) -> &'static str {
         Box::leak(format!("model-star-{ix}").into_boxed_str())
@@ -469,6 +524,7 @@ pub(crate) struct ModelList {
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
+    show_all_omp: bool,
     tab: ModelTab,
     highlighted: usize,
     search: Entity<input::Input>,
@@ -511,6 +567,7 @@ impl ModelList {
             switch_allowed: true,
             hidden: Vec::new(),
             quick: false,
+            show_all_omp: false,
             tab: cx
                 .try_global::<crate::settings::Preferences>()
                 .and_then(|prefs| prefs.model_picker_tab.as_deref())
@@ -753,6 +810,8 @@ impl ModelList {
                 })
                 .collect();
         };
+        let query = self.query(cx);
+        let compact = kind == Kind::Omp && query.is_empty() && !self.show_all_omp;
         let enabled = self.enabled(kind);
         let mut entries = vec![ModelEntry {
             kind,
@@ -779,7 +838,16 @@ impl ModelList {
             let additional: Vec<_> = catalog
                 .iter()
                 .filter(|model| {
-                    model.id != "default"
+                    let id = model.id.as_str();
+                    let local_chat = id.split_once('/').is_some_and(|(provider, name)| {
+                        provider.starts_with("local-")
+                            && !name.to_ascii_lowercase().contains("embed")
+                    });
+                    (!compact
+                        || local_chat
+                        || (self.provider == kind && self.current.as_deref() == Some(id))
+                        || self.favorite(kind, Some(id), cx))
+                        && model.id != "default"
                         && !entries
                             .iter()
                             .any(|entry| entry.id.as_deref() == Some(model.id.as_str()))
@@ -818,16 +886,47 @@ impl ModelList {
                 enabled,
             });
         }
-        let query = self.query(cx);
         entries
             .into_iter()
             .filter(|e| {
                 query.is_empty()
+                    || (kind == Kind::Omp
+                        && e.id
+                            .as_deref()
+                            .is_some_and(|id| id.to_lowercase().contains(&query)))
                     || format!("{} {}", e.name, kind.label())
                         .to_lowercase()
                         .contains(&query)
             })
             .collect()
+    }
+    fn omp_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tab != ModelTab::Harness(Kind::Omp) || !self.query(cx).is_empty() {
+            return None;
+        }
+        let label = if self.show_all_omp {
+            "Show fewer"
+        } else {
+            "Show all"
+        };
+        Some(
+            div()
+                .id("omp-model-visibility")
+                .role(Role::Button)
+                .aria_label(label)
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(content(0.7))
+                .cursor_pointer()
+                .hover(|s| s.text_color(content(1.)))
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_all_omp = !this.show_all_omp;
+                    this.highlighted = this.current_index(cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
     fn enabled(&self, kind: Kind) -> bool {
         (kind == self.provider || self.switch_allowed)
@@ -1137,7 +1236,8 @@ impl Render for ModelList {
                             .border_color(content(0.07))
                             .text_color(content(1.))
                             .child(icon("search", 14.).text_color(content(0.5)))
-                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                            .child(div().flex_1().min_w_0().child(self.search.clone()))
+                            .children(self.omp_toggle(cx)),
                     )
                     .child(
                         div()
@@ -1393,7 +1493,8 @@ impl ModelList {
                     .text_size(px(13.))
                     .text_color(content(1.))
                     .child(icon("search", 14.).text_color(content(0.4)))
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    .child(div().flex_1().min_w_0().child(self.search.clone()))
+                    .children(self.omp_toggle(cx)),
             )
             .child(
                 div()
