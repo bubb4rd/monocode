@@ -6,8 +6,8 @@
 #   brew install --cask bubb4rd/tap/monocode-native
 #
 cask "monocode-native" do
-  version "0.16.0-fork.13"
-  sha256 "1d5bf5b3378cb42d8c8fb307176821283106d1dc0137b671d4b82b223c95089e"
+  version "0.16.0-fork.14"
+  sha256 "2e07581845d7d05058cc7614cdd46436af36623c08736e0d4cb139a58571ed5d"
 
   url "https://github.com/bubb4rd/monocode/releases/download/fork-v#{version.sub("-fork.", "-")}/MonocodeNative_#{version}_aarch64.dmg"
   name "Monocode Native"
