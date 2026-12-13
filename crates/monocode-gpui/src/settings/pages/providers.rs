@@ -16,7 +16,7 @@ pub(in crate::settings) type CatalogLoader =
 pub(in crate::settings) struct ProviderCatalog {
     profile: Profile,
     binary: PathBuf,
-    models: Vec<(String, String)>,
+    pub(super) models: Vec<catalog::Model>,
     // Dropping the task on account, binary or section changes cancels delivery.
     loading: Option<gpui::Task<()>>,
     failed: bool,
@@ -42,12 +42,12 @@ impl ProviderCatalog {
     }
 }
 
-fn model_choices(kind: Kind, models: Vec<catalog::Model>) -> Vec<(String, String)> {
+fn model_choices(kind: Kind, models: &[catalog::Model]) -> Vec<(String, String)> {
     models
-        .into_iter()
+        .iter()
         .map(|model| {
-            let label = crate::pickers::model_display_name(kind, &model.id, &model.name);
-            (model.id, label.to_string())
+            let label = crate::model_labels::menu_label(kind, model).to_string();
+            (model.id.clone(), label)
         })
         .collect()
 }
@@ -67,10 +67,7 @@ impl SettingsView {
         {
             return;
         }
-        let models = model_choices(
-            kind,
-            catalog::cached_models_for(kind, &profile).unwrap_or_default(),
-        );
+        let models = catalog::cached_models_for(kind, &profile).unwrap_or_default();
         let load = self.catalog_loader;
         let account = profile.clone();
         let work = cx
@@ -82,7 +79,7 @@ impl SettingsView {
                 if let Some(entry) = this.provider_catalogs.get_mut(&kind) {
                     entry.loading = None;
                     match result {
-                        Ok(models) => entry.models = model_choices(kind, models),
+                        Ok(models) => entry.models = models,
                         Err(_) => entry.failed = true,
                     }
                     cx.notify();
@@ -476,7 +473,7 @@ impl SettingsView {
             let models = self
                 .provider_catalogs
                 .get(&kind)
-                .map(|entry| entry.models.clone())
+                .map(|entry| model_choices(kind, &entry.models))
                 .unwrap_or_default();
             let selected_model = project
                 .and_then(|p| p.models.get(kind.id()))
@@ -695,7 +692,9 @@ impl SettingsView {
             }
             let before = background.len();
             if let Some(entry) = self.provider_catalogs.get(&kind) {
-                for (id, name) in &entry.models {
+                for model in &entry.models {
+                    let id = &model.id;
+                    let name = crate::model_labels::menu_label(kind, model);
                     // omp forbids the local extension alongside --no-tools in text-only runs.
                     if kind == Kind::Omp && id.starts_with("local-") {
                         continue;
@@ -793,6 +792,7 @@ impl SettingsView {
                 Some(cli_action),
                 clis,
             ),
+            self.aliases_group(cx),
             self.local_models_group(cx),
             self.group(
                 None,

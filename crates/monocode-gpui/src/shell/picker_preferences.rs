@@ -6,7 +6,8 @@ impl Shell {
         let observer = cx.observe_global::<crate::settings::Preferences>(|this, cx| {
             let prefs = cx.global::<crate::settings::Preferences>();
             let saved = &mut this.workspace.preferences;
-            if saved.model_picker_tab == prefs.model_picker_tab
+            if saved.aliases == prefs.aliases
+                && saved.model_picker_tab == prefs.model_picker_tab
                 && saved.favorite_models == prefs.favorite_models
                 && saved.recent_models == prefs.recent_models
                 && saved.file_view_mode == prefs.file_view_mode
@@ -15,12 +16,19 @@ impl Shell {
             {
                 return;
             }
+            let renamed = saved.aliases != prefs.aliases;
+            saved.aliases.clone_from(&prefs.aliases);
             saved.model_picker_tab = prefs.model_picker_tab.clone();
             saved.favorite_models = prefs.favorite_models.clone();
             saved.recent_models = prefs.recent_models.clone();
             saved.file_view_mode = prefs.file_view_mode.clone();
             saved.default_access = prefs.default_access.clone();
             saved.provider_efforts = prefs.provider_efforts.clone();
+            if renamed {
+                crate::model_labels::install(&saved.aliases);
+                this.invalidate_chrome(cx);
+                cx.refresh_windows();
+            }
             this.sync_settings(cx);
             this.persist(cx);
         });
@@ -95,5 +103,20 @@ mod tests {
             })
             .unwrap();
         stored(&[]);
+        let alias = crate::model_labels::Target::Model(Kind::Omp, "local-test/example".into());
+        for value in ["Worker", ""] {
+            cx.update(|cx| {
+                cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                    alias.set(&mut prefs.aliases, value)
+                })
+            });
+            cx.run_until_parked();
+            let state = locked(&database).unwrap().ui_state().unwrap().unwrap();
+            let state: Workspace = serde_json::from_str(&state).unwrap();
+            assert_eq!(
+                alias.get(&state.preferences.aliases),
+                (!value.is_empty()).then_some(value)
+            );
+        }
     }
 }

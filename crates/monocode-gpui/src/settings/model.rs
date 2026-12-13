@@ -460,6 +460,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
     ),
     (
+        "model-aliases",
+        Section::Providers,
+        "Model aliases",
+        "rename model display name nickname server",
+    ),
+    (
         "local-models",
         Section::Providers,
         "Local models",

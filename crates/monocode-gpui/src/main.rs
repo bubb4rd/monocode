@@ -5,6 +5,7 @@
 
 mod accounts;
 mod activity;
+mod alias_editor;
 mod app_log;
 mod app_menu;
 mod arcade;
@@ -54,6 +55,7 @@ mod memory_log;
 mod metal_tests;
 mod mobile;
 mod modal;
+mod model_labels;
 mod monos;
 mod native_video;
 mod native_view_gate;

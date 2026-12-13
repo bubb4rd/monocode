@@ -5,7 +5,7 @@
 use crate::{
     git_picker::{GitPicker, Mode as GitMode, Picked as GitPicked},
     input::{self, Command, Input},
-    pickers::{ModelList, ModelPicked, model_display_name, model_name},
+    pickers::{ModelList, ModelPicked, cached_model_name, model_display_name},
     popover::{Anchor, AnchorSlot, Side, popover},
     theme::*,
 };
@@ -1346,11 +1346,15 @@ impl QuickComposer {
     }
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let supported = self.attachments_supported();
-        let name = model_display_name(
-            self.kind,
-            self.model.as_deref().unwrap_or(""),
-            &model_name(self.kind, self.model.as_deref()),
-        );
+        let name = self
+            .models
+            .as_ref()
+            .and_then(|list| {
+                let id = self.model.as_deref()?;
+                list.read(cx).catalog_model(self.kind, Some(id))
+            })
+            .map(|model| model_display_name(self.kind, &model.id, &model.name))
+            .unwrap_or_else(|| cached_model_name(self.kind, self.model.as_deref()));
         let can_submit = self.can_submit(cx);
         let draft = self.leading(cx) == Some(Command::Draft);
         // As the effort footer: only for a model that offers fast mode.

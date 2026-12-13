@@ -1,4 +1,5 @@
 //! One file per Settings page, each a port of its SettingsView.tsx function.
+mod aliases;
 mod appearance;
 mod archive;
 mod chat;
