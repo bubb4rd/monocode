@@ -9,69 +9,10 @@ use gpui::{
 use monocode_core::catalog::{self, Model};
 use monocode_core::provider::{self, Kind};
 
-/// Friendly names used before a provider's live catalog arrives.
-pub(crate) const CLAUDE_MODELS: &[(&str, &str)] = &[
-    ("claude-sonnet-5", "Claude Sonnet 5"),
-    ("claude-opus-5", "Claude Opus 5"),
-    ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("claude-fable-5", "Claude Fable 5"),
-    ("claude-opus-4-6", "Opus 4.6"),
-    ("claude-sonnet-4-6", "Sonnet 4.6"),
-    ("claude-haiku-4-5", "Haiku 4.5"),
-    ("claude-opus-4-5", "Opus 4.5"),
-];
+use crate::alias_editor::{EditAliases, Editor};
+use crate::model_labels::{Target, safe_detail, source};
+pub(crate) use crate::model_labels::{cached_model_name, model_display_name, model_name};
 
-/// The display name for a model id; `None` is the provider's default.
-pub(crate) fn model_name(kind: Kind, model: Option<&str>) -> SharedString {
-    if model.is_some_and(contains_account_id) {
-        return kind.label().into();
-    }
-    match model {
-        None => kind.label().into(),
-        Some("sonnet") => "Sonnet".into(),
-        Some("opus") => "Opus".into(),
-        Some("haiku") => "Haiku".into(),
-        Some(id) => CLAUDE_MODELS
-            .iter()
-            .find(|(model, _)| *model == id)
-            .map_or_else(
-                || {
-                    if let Some(name) = id.strip_prefix("gpt-") {
-                        let parts = name
-                            .split('-')
-                            .map(|part| match part {
-                                "codex" => "Codex".into(),
-                                "sol" => "Sol".into(),
-                                "astra" => "Astra".into(),
-                                "mini" => "Mini".into(),
-                                "max" => "Max".into(),
-                                other => other.to_owned(),
-                            })
-                            .collect::<Vec<String>>()
-                            .join("-");
-                        format!("GPT-{parts}").into()
-                    } else {
-                        id.to_owned().into()
-                    }
-                },
-                |(_, name)| (*name).into(),
-            ),
-    }
-}
-
-/// Account metadata is never a model label, including stale fixture responses.
-pub(crate) fn model_display_name(kind: Kind, id: &str, name: &str) -> SharedString {
-    if name.trim().is_empty() || contains_account_id(name) {
-        model_name(kind, Some(id))
-    } else {
-        name.to_owned().into()
-    }
-}
-/// A model's name from a cached catalog, else its friendly fallback.
-pub(crate) fn cached_model_name(kind: Kind, id: Option<&str>) -> SharedString {
-    id.and_then(|id| catalog::cached_name(kind, id).map(|name| model_display_name(kind, id, &name)))
-        .unwrap_or_else(|| model_name(kind, id))
-}
 /// saveRecentModelChoice: the pick moves to the front of the six recents.
 pub(crate) fn remember_model(kind: Kind, model: Option<String>, cx: &mut gpui::App) {
     if cx.has_global::<crate::settings::Preferences>() {
@@ -94,25 +35,6 @@ fn favorite_label(starred: bool, name: &str) -> String {
         format!("Add {name} to favorites")
     }
 }
-fn contains_account_id(value: &str) -> bool {
-    value.match_indices("account-").any(|(offset, _)| {
-        let tail = &value[offset + "account-".len()..];
-        let end = tail
-            .find(|c: char| !c.is_ascii_hexdigit() && c != '-')
-            .unwrap_or(tail.len());
-        let token = tail[..end].trim_end_matches('-');
-        let canonical = token.len() == 36
-            && token.bytes().enumerate().all(|(i, b)| {
-                if [8, 13, 18, 23].contains(&i) {
-                    b == b'-'
-                } else {
-                    b.is_ascii_hexdigit()
-                }
-            });
-        (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())) || canonical
-    })
-}
-
 #[cfg(test)]
 mod model_label_tests {
     use super::*;
@@ -161,7 +83,7 @@ mod model_label_tests {
             );
             assert_eq!(
                 model_display_name(Kind::Codex, "gpt-6.1-sol", &label).as_ref(),
-                "GPT-6.1-Sol"
+                "GPT-6.1 Sol"
             );
         }
         assert_eq!(
@@ -269,6 +191,32 @@ mod model_label_tests {
         (window, picks, events)
     }
     #[gpui::test]
+    fn local_labels_search_and_pick_the_original_server(cx: &mut gpui::TestAppContext) {
+        let ids = [
+            "local-office-tail123-ts-net/qwen3:14b",
+            "local-home-tail123-ts-net/qwen3:14b",
+        ];
+        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "", &ids);
+        window
+            .update(cx, |list, _, cx| {
+                let rows = list.entries(cx);
+                assert_eq!(rows[1].name, "Qwen 3 14B");
+                assert_eq!(rows[1].name, rows[2].name);
+                assert!(rows[1].matches("qwen 3"));
+                assert!(rows[1].matches("qwen3:14b"));
+                assert_eq!(source(Kind::Omp, ids[0]).as_deref(), Some("office"));
+                assert_eq!(source(Kind::Omp, ids[1]).as_deref(), Some("home"));
+                list.search.update(cx, |input, cx| {
+                    input.set_text("home.tail123.ts.net".into(), cx)
+                });
+                assert_eq!(list.entries(cx).len(), 1);
+                list.pick(0, cx);
+            })
+            .unwrap();
+        assert_eq!(*picks.borrow(), vec![("omp", Some(ids[1].into()))]);
+    }
+
+    #[gpui::test]
     fn omp_shortlist_keeps_personal_choices_and_searches_the_full_catalog(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -341,6 +289,43 @@ mod model_label_tests {
             .iter()
             .map(|choice| (choice.provider.clone(), choice.model.clone()))
             .collect()
+    }
+
+    #[gpui::test]
+    fn right_click_alias_edits_without_picking(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(input::bind);
+        let id = "local-gpu/qwen3:14b";
+        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "/work", &[id]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let star = visual.debug_bounds("model-star-1").unwrap();
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: gpui::point(star.left() - px(80.), star.center().y),
+            button: gpui::MouseButton::Right,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        visual.run_until_parked();
+        window
+            .update(visual, |list, _, _| assert!(list.alias_editor.is_some()))
+            .unwrap();
+        visual.simulate_input("Worker");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |list, _, cx| {
+                assert!(list.alias_editor.is_none());
+                let entries = list.entries(cx);
+                assert_eq!(entries[1].name, "Worker");
+                assert_eq!(entries[1].id.as_deref(), Some(id));
+                assert!(entries[1].matches("worker"));
+                assert!(entries[1].matches("qwen3:14b"));
+            })
+            .unwrap();
+        assert!(picks.borrow().is_empty());
+        crate::model_labels::install(&Default::default());
     }
 
     #[test]
@@ -504,6 +489,85 @@ struct ModelEntry {
     enabled: bool,
 }
 
+impl ModelEntry {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || format!("{} {}", self.name, self.kind.label())
+                .to_lowercase()
+                .contains(query)
+            || self
+                .id
+                .as_deref()
+                .filter(|id| safe_detail(id))
+                .is_some_and(|id| {
+                    let lower = id.to_lowercase();
+                    source(self.kind, id).is_some_and(|name| name.to_lowercase().contains(query))
+                        || lower.contains(query)
+                        || (lower.starts_with("local-") && lower.contains(&query.replace('.', "-")))
+                })
+    }
+
+    fn with_alias_action(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<ModelList>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let Some(id) = self.id.as_deref().filter(|id| safe_detail(id)) else {
+            return row;
+        };
+        if !cx.has_global::<crate::settings::Preferences>() {
+            return row;
+        }
+        let target = Target::Model(self.kind, id.to_owned());
+        row.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |this, _, window, cx| {
+                let aliases = &cx.global::<crate::settings::Preferences>().aliases;
+                let current = target.get(aliases).unwrap_or_default().to_owned();
+                this.alias_editor = Some(Editor::new(target.clone(), current, window, cx));
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+    }
+
+    fn detail(&self) -> Option<String> {
+        let id = self.id.as_deref().filter(|id| safe_detail(id))?;
+        Some(format!("{} · {id}", self.kind.label()))
+    }
+
+    fn badge(&self) -> Option<AnyElement> {
+        let text = source(self.kind, self.id.as_deref()?)?;
+        Some(
+            div()
+                .flex_shrink_0()
+                .max_w(px(88.))
+                .truncate()
+                .text_size(px(11.))
+                .text_color(content(0.58))
+                .child(text)
+                .into_any_element(),
+        )
+    }
+}
+
+struct ModelTooltip(String);
+impl Render for ModelTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .max_w(px(420.))
+            .rounded_md()
+            .bg(pane_fill())
+            .border_1()
+            .border_color(content(0.15))
+            .text_size(px(12.))
+            .text_color(content(1.))
+            .child(self.0.clone())
+    }
+}
+
 /// The model the next turn uses; `None` is the provider's default.
 pub(crate) struct ModelPicked(pub Kind, pub Option<String>);
 
@@ -525,6 +589,7 @@ pub(crate) struct ModelList {
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
     show_all_omp: bool,
+    alias_editor: Option<Editor>,
     tab: ModelTab,
     highlighted: usize,
     search: Entity<input::Input>,
@@ -568,6 +633,7 @@ impl ModelList {
             hidden: Vec::new(),
             quick: false,
             show_all_omp: false,
+            alias_editor: None,
             tab: cx
                 .try_global::<crate::settings::Preferences>()
                 .and_then(|prefs| prefs.model_picker_tab.as_deref())
@@ -798,9 +864,6 @@ impl ModelList {
                     }
                     let name = self.saved_model_name(kind, choice.model.as_deref());
                     let name: SharedString = format!("{} · {}", kind.label(), name).into();
-                    if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                        return None;
-                    }
                     Some(ModelEntry {
                         kind,
                         id: choice.model.clone(),
@@ -808,6 +871,7 @@ impl ModelList {
                         enabled: self.enabled(kind),
                     })
                 })
+                .filter(|entry| entry.matches(&query))
                 .collect();
         };
         let query = self.query(cx);
@@ -888,16 +952,7 @@ impl ModelList {
         }
         entries
             .into_iter()
-            .filter(|e| {
-                query.is_empty()
-                    || (kind == Kind::Omp
-                        && e.id
-                            .as_deref()
-                            .is_some_and(|id| id.to_lowercase().contains(&query)))
-                    || format!("{} {}", e.name, kind.label())
-                        .to_lowercase()
-                        .contains(&query)
-            })
+            .filter(|entry| entry.matches(&query))
             .collect()
     }
     fn omp_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1043,8 +1098,57 @@ impl ModelList {
             .into_any()
     }
 }
+impl EditAliases for ModelList {
+    fn finish_edit(&mut self, value: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.alias_editor.take()
+            && let Some(value) = value
+        {
+            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                editor.target.set(&mut prefs.aliases, &value);
+                crate::model_labels::install(&prefs.aliases);
+            });
+        }
+        window.focus(&self.search.focus_handle(cx), cx);
+        self.highlighted = self.current_index(cx);
+        cx.notify();
+    }
+}
+
 impl Render for ModelList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = &self.alias_editor {
+            let Target::Model(kind, id) = &editor.target else {
+                unreachable!()
+            };
+            let (kind, id) = (*kind, id.clone());
+            let starred = self.favorite(kind, Some(&id), cx);
+            let action = if starred {
+                "Remove from favorites"
+            } else {
+                "Add to favorites"
+            };
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(editor.render(cx))
+                .child(
+                    div().px_3().pb_3().child(
+                        crate::settings::widgets::secondary_button(
+                            "alias-favorite",
+                            action,
+                            false,
+                            false,
+                        )
+                        .child(icon(if starred { "star-filled" } else { "star" }, 14.))
+                        .child(action)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_favorite(kind, Some(id.clone()), cx)
+                        })),
+                    ),
+                )
+                .into_any_element();
+        }
         if self.quick {
             return self.render_quick(cx);
         }
@@ -1099,6 +1203,12 @@ impl Render for ModelList {
                             .id(("model-option", ix))
                             .role(Role::ListBoxOption)
                             .aria_label(entry.name.clone())
+                            .map(|d| entry.with_alias_action(d,cx))
+                            .when_some(entry.detail(), |d, detail| {
+                                d.aria_description(detail.clone()).tooltip(move |_, cx| {
+                                    cx.new(|_| ModelTooltip(detail.clone())).into()
+                                })
+                            })
                             .aria_selected(current)
                             .when(!entry.enabled, |d| {
                                 d.aria_description(if self.missing.contains(&entry.kind) {
@@ -1122,6 +1232,7 @@ impl Render for ModelList {
                                     .truncate()
                                     .child(entry.name.clone()),
                             )
+                            .children(entry.badge())
                             .on_click(cx.listener(move |this, _, _, cx| this.pick(ix, cx))),
                     )
                     .child(
@@ -1350,6 +1461,12 @@ impl ModelList {
                             .id(("quick-model-option", ix))
                             .role(Role::ListBoxOption)
                             .aria_label(entry.name.clone())
+                            .map(|d| entry.with_alias_action(d, cx))
+                            .when_some(entry.detail(), |d, detail| {
+                                d.aria_description(detail.clone()).tooltip(move |_, cx| {
+                                    cx.new(|_| ModelTooltip(detail.clone())).into()
+                                })
+                            })
                             .aria_selected(current)
                             .flex_1()
                             .min_w_0()
@@ -1363,7 +1480,14 @@ impl ModelList {
                             .when(!entry.enabled, |d| d.opacity(0.35))
                             .when(entry.enabled, |d| d.cursor_pointer())
                             .when(favorites, |d| d.child(provider_icon(entry.kind.id(), 14.)))
-                            .child(div().min_w_0().truncate().child(entry.name.clone()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .child(entry.name.clone()),
+                            )
+                            .children(entry.badge())
                             .when(current, |d| {
                                 d.child(icon("check-2", 14.).ml_auto().text_color(accent_color()))
                             })

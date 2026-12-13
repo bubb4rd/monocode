@@ -187,17 +187,28 @@ fn provider_id(endpoint: &Endpoint, taken: &mut Vec<String>) -> String {
     id
 }
 
-fn extension_source(config: &Config) -> String {
+/// IDs in the same order as enabled endpoints. Display aliases must never
+/// change the provider identifiers sent to Pi and omp.
+pub fn enabled_provider_ids(config: &Config) -> impl Iterator<Item = String> + '_ {
     let mut taken = Vec::new();
+    config
+        .endpoints
+        .iter()
+        .filter(|endpoint| endpoint.enabled)
+        .map(move |endpoint| provider_id(endpoint, &mut taken))
+}
+
+fn extension_source(config: &Config) -> String {
     let providers: Vec<Value> = config
         .endpoints
         .iter()
         .filter(|e| e.enabled)
+        .zip(enabled_provider_ids(config))
         .enumerate()
-        .map(|(ix, endpoint)| {
+        .map(|(ix, (endpoint, id))| {
             let has_key = endpoint.api_key.as_deref().is_some_and(|k| !k.is_empty());
             json!({
-                "id": provider_id(endpoint, &mut taken),
+                "id": id,
                 "name": endpoint.label,
                 "baseUrl": endpoint.base_url,
                 "keyEnv": has_key.then(|| key_env(ix, endpoint)),

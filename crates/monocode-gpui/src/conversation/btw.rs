@@ -869,7 +869,7 @@ impl Btw {
             };
             let mut option = MenuAction::new(
                 target(None),
-                crate::pickers::model_display_name(provider, &model.id, &model.name),
+                crate::model_labels::menu_label(provider, &model),
             )
             .checked(selected);
             if !model.efforts.is_empty() {

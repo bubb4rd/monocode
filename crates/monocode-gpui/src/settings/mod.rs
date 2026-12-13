@@ -252,6 +252,7 @@ pub(crate) struct SettingsView {
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
     selected_project: String,
+    alias_editor: Option<crate::alias_editor::Editor>,
     provider_scope: String,
     account_scope: String,
     provider_picker_open: Option<&'static str>,
@@ -434,6 +435,7 @@ impl SettingsView {
             discovery_loading: false,
             discovery_task: None,
             selected_project,
+            alias_editor: None,
             provider_scope: "global".into(),
             account_scope: "global".into(),
             provider_picker_open: None,
@@ -556,6 +558,7 @@ impl SettingsView {
             self.management_generation += 1;
             self.leave_mobile(cx);
             self.leave_connections(cx);
+            self.alias_editor = None;
             self.provider_catalogs.clear();
             self.section = section;
             self.watch_mobile(cx);

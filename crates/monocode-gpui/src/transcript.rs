@@ -5428,8 +5428,9 @@ impl TranscriptView {
                     .map(|info| info.model.trim())
                     .filter(|model| !model.is_empty())
                     .or_else(|| live.then_some(self.model.as_str()));
+                let saved_label = model.and_then(crate::model_labels::saved_turn_label);
                 let title = work_title(
-                    model,
+                    saved_label.as_deref().or(model),
                     elapsed.map(|duration| duration.as_millis() as u64),
                     live,
                 );

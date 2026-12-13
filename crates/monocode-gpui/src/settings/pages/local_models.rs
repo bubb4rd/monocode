@@ -251,7 +251,14 @@ impl SettingsView {
                 "No servers found."
             }));
         }
+        let mut ids = local_models::enabled_provider_ids(&state.config);
         for (ix, endpoint) in endpoints.into_iter().enumerate() {
+            let target = endpoint
+                .enabled
+                .then(|| ids.next())
+                .flatten()
+                .map(crate::model_labels::Target::Server);
+            let alias = target.as_ref().and_then(|t| t.get(&self.prefs.aliases));
             let on = endpoint.enabled;
             let count = match endpoint.models.len() {
                 1 => "1 model available.".to_owned(),
@@ -275,7 +282,8 @@ impl SettingsView {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(endpoint.label.clone()),
+                                    .truncate()
+                                    .child(alias.unwrap_or(&endpoint.label).to_owned()),
                             )
                             .child(
                                 div()
@@ -283,9 +291,14 @@ impl SettingsView {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(content(0.45))
-                                    .child(count),
+                                    .child(if alias.is_some() {
+                                        format!("{} · {count}", endpoint.label)
+                                    } else {
+                                        count
+                                    }),
                             ),
                     )
+                    .children(target.clone().map(|t| self.alias_button(t, cx)))
                     .child(
                         secondary_button(
                             SharedString::from(format!("local-model-remove-{ix}")),
@@ -338,6 +351,13 @@ impl SettingsView {
                     )
                     .into_any_element(),
             );
+            if let Some(editor) = self
+                .alias_editor
+                .as_ref()
+                .filter(|e| Some(&e.target) == target.as_ref())
+            {
+                rows.push(editor.render(cx));
+            }
         }
 
         self.group(

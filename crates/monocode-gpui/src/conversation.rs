@@ -4247,7 +4247,7 @@ mod menu_tests {
                 view.model = Some("gpt-6.1-sol".into());
                 view.settings.effort = Some("xhigh".into());
                 view.catalog.clear();
-                assert_eq!(view.model_label(), "GPT-6.1-Sol");
+                assert_eq!(view.model_label(), "GPT-6.1 Sol");
                 assert_eq!(view.trigger_effort_label().as_deref(), Some("Extra High"));
                 view.catalog.push(Model {
                     alias_target: None,
@@ -4941,9 +4941,9 @@ mod menu_tests {
                 assert_eq!(
                     labels,
                     [
-                        ("GPT-6.1-Sol".to_string(), false),
+                        ("GPT-6.1 Sol".to_string(), false),
                         ("Opus".to_string(), true),
-                        ("GPT-6-luna".to_string(), false),
+                        ("GPT-6 Luna".to_string(), false),
                     ]
                 );
             })
