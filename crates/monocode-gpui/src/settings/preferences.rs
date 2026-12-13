@@ -99,6 +99,7 @@ pub(crate) struct Preferences {
     pub aliases: crate::model_labels::Aliases,
     pub favorite_models: Vec<ModelChoice>,
     pub recent_models: Vec<ModelChoice>,
+    pub local_model_runner: Option<String>,
     pub model_picker_tab: Option<String>,
     /// The last access mode picked in a composer; new chats start with it.
     pub default_access: Option<String>,
@@ -196,6 +197,7 @@ impl Default for Preferences {
             aliases: Default::default(),
             favorite_models: Vec::new(),
             recent_models: Vec::new(),
+            local_model_runner: None,
             model_picker_tab: None,
             default_access: None,
             provider_efforts: HashMap::new(),

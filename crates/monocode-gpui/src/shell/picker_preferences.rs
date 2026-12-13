@@ -7,6 +7,7 @@ impl Shell {
             let prefs = cx.global::<crate::settings::Preferences>();
             let saved = &mut this.workspace.preferences;
             if saved.aliases == prefs.aliases
+                && saved.local_model_runner == prefs.local_model_runner
                 && saved.model_picker_tab == prefs.model_picker_tab
                 && saved.favorite_models == prefs.favorite_models
                 && saved.recent_models == prefs.recent_models
@@ -18,6 +19,9 @@ impl Shell {
             }
             let renamed = saved.aliases != prefs.aliases;
             saved.aliases.clone_from(&prefs.aliases);
+            saved
+                .local_model_runner
+                .clone_from(&prefs.local_model_runner);
             saved.model_picker_tab = prefs.model_picker_tab.clone();
             saved.favorite_models = prefs.favorite_models.clone();
             saved.recent_models = prefs.recent_models.clone();
