@@ -1,11 +1,13 @@
 // The pickers that open as flyouts beside a menu row: ModelPicker.tsx's
 // ModelFlyout and SearchableProjectPicker.tsx's ProjectPickerPopover. Each
 // owns a search field; arrows and Enter in it move and pick in the list.
+mod local;
 use crate::{input, theme::*, workspace::project_name};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
+use local::LocalPicker;
 use monocode_core::catalog::{self, Model};
 use monocode_core::provider::{self, Kind};
 
@@ -144,10 +146,10 @@ mod model_label_tests {
         });
     }
 
-    type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
+    pub(super) type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
 
     /// A rendered picker over `project`, with `models` as `kind`'s live catalog.
-    fn rendered_picker(
+    pub(super) fn rendered_picker(
         cx: &mut gpui::TestAppContext,
         kind: Kind,
         project: &str,
@@ -476,8 +478,9 @@ fn search_field<T: 'static>(
     cx.new(|cx| input::Input::field(label, placeholder, content(placeholder_alpha), cx))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelTab {
+    Local,
     Favorites,
     Harness(Kind),
 }
@@ -588,6 +591,7 @@ pub(crate) struct ModelList {
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
+    local: LocalPicker,
     show_all_omp: bool,
     alias_editor: Option<Editor>,
     tab: ModelTab,
@@ -618,10 +622,13 @@ impl ModelList {
             this.highlighted = this.current_index(cx);
             cx.notify();
         });
+        let prefs = cx.try_global::<crate::settings::Preferences>();
+        let remote_project =
+            monocode_core::remote::parse_remote_path(project).map(|_| project.to_owned());
+        let local_project = remote_project.is_none();
         let mut list = Self {
             provider,
-            remote_project: monocode_core::remote::parse_remote_path(project)
-                .map(|_| project.to_owned()),
+            remote_project,
             remote_providers: None,
             current,
             profiles,
@@ -630,15 +637,26 @@ impl ModelList {
             loading: Vec::new(),
             missing: Vec::new(),
             switch_allowed: true,
-            hidden: Vec::new(),
+            hidden: if local_project {
+                prefs.map(|p| p.hidden_for(project)).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            local: LocalPicker {
+                servers: None,
+                preferred: prefs
+                    .and_then(|p| p.local_model_runner.as_deref())
+                    .and_then(Kind::parse),
+            },
             quick: false,
             show_all_omp: false,
             alias_editor: None,
-            tab: cx
-                .try_global::<crate::settings::Preferences>()
+            tab: prefs
                 .and_then(|prefs| prefs.model_picker_tab.as_deref())
                 .map(|tab| {
-                    if tab == "favorites" {
+                    if tab == "local" && local_project {
+                        ModelTab::Local
+                    } else if tab == "favorites" {
                         ModelTab::Favorites
                     } else {
                         ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
@@ -651,13 +669,11 @@ impl ModelList {
         };
         list.highlighted = list.current_index(cx);
         list.probe_installed(cx);
-        list.discover(
-            match list.tab {
-                ModelTab::Harness(kind) => kind,
-                ModelTab::Favorites => provider,
-            },
-            cx,
-        );
+        match list.tab {
+            ModelTab::Harness(kind) => list.discover(kind, cx),
+            ModelTab::Favorites => list.discover(provider, cx),
+            ModelTab::Local => {} // Wait for installation and server discovery.
+        }
         list
     }
     pub(crate) fn hide_providers(mut self, hidden: Vec<String>) -> Self {
@@ -739,18 +755,29 @@ impl ModelList {
             return;
         }
         let work = cx.background_executor().spawn(async move {
-            Kind::ALL
+            let missing = Kind::ALL
                 .into_iter()
                 .filter(|kind| monocode_core::provider::resolve(*kind).is_none())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (
+                missing,
+                LocalPicker::servers(&monocode_core::local_models::load()),
+            )
         });
         cx.spawn(async move |this, cx| {
-            let missing = work.await;
+            let (missing, servers) = work.await;
             let _ = this.update(cx, |this, cx| {
                 for kind in missing {
                     if !this.missing.contains(&kind) {
                         this.missing.push(kind);
                     }
+                }
+                this.local.servers = servers;
+                if this.tab == ModelTab::Local {
+                    if this.local_tab().is_none() {
+                        this.tab = ModelTab::Harness(this.provider);
+                    }
+                    this.load_selected_catalog(cx);
                 }
                 if let ModelTab::Harness(selected) = this.tab
                     && selected != this.provider
@@ -836,6 +863,9 @@ impl ModelList {
                 if missing {
                     this.missing.push(kind);
                 }
+                if missing && this.tab == ModelTab::Local {
+                    this.load_selected_catalog(cx);
+                }
                 if this.query(cx).is_empty() {
                     this.highlighted = this.current_index(cx);
                 }
@@ -851,6 +881,9 @@ impl ModelList {
         self.search.read(cx).content.to_lowercase()
     }
     fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
+        if self.tab == ModelTab::Local {
+            return self.local_entries(&self.query(cx));
+        }
         let ModelTab::Harness(kind) = self.tab else {
             let query = self.query(cx);
             return cx
@@ -1015,6 +1048,7 @@ impl ModelList {
             cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
                 prefs.model_picker_tab = Some(
                     match tab {
+                        ModelTab::Local => "local",
                         ModelTab::Favorites => "favorites",
                         ModelTab::Harness(kind) => kind.id(),
                     }
@@ -1022,12 +1056,7 @@ impl ModelList {
                 );
             });
         }
-        if let ModelTab::Harness(kind) = tab
-            && !self.catalogs.iter().any(|(k, _)| *k == kind)
-            && !self.errors.iter().any(|(k, _)| *k == kind)
-        {
-            self.discover(kind, cx);
-        }
+        self.load_selected_catalog(cx);
         self.search.update(cx, |search, cx| {
             search.take(cx);
         });
@@ -1054,6 +1083,7 @@ impl ModelList {
     fn tab(&self, tab: ModelTab, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.tab == tab;
         let (id, label): (&'static str, SharedString) = match tab {
+            ModelTab::Local => ("model-tab-local", "Local models".into()),
             ModelTab::Favorites => ("model-tab-favorites", "Favorites".into()),
             ModelTab::Harness(kind) => (
                 if kind == Kind::Claude {
@@ -1068,6 +1098,10 @@ impl ModelList {
         };
         div()
             .id(id)
+            .when(tab == ModelTab::Local, |d| {
+                d.debug_selector(|| "local-model-tab".into())
+                    .tooltip(|_, cx| cx.new(|_| ModelTooltip("Local models".into())).into())
+            })
             .role(Role::Tab)
             .aria_label(label)
             .aria_selected(selected)
@@ -1082,6 +1116,9 @@ impl ModelList {
             .when(selected, |d| d.bg(content(0.12)))
             .when(!selected, |d| d.hover(|s| s.bg(content(0.08))))
             .child(match tab {
+                ModelTab::Local => icon("terminal", 16.)
+                    .text_color(content(1.))
+                    .into_any_element(),
                 ModelTab::Favorites => icon(if selected { "star-filled" } else { "star" }, 16.)
                     .text_color(content(if selected { 1. } else { 0.45 }))
                     .group_hover(id, |s| s.text_color(content(1.)))
@@ -1153,10 +1190,7 @@ impl Render for ModelList {
             return self.render_quick(cx);
         }
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
-            _ => None,
-        };
+        let kind = self.tab_runner();
         let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
         let error = kind.and_then(|kind| {
             self.errors
@@ -1165,6 +1199,7 @@ impl Render for ModelList {
                 .map(|(_, error)| error.clone())
         });
         let empty = match (self.tab, self.query(cx).is_empty()) {
+            (ModelTab::Local, empty_query) if entries.is_empty() => self.local_empty(!empty_query),
             (ModelTab::Favorites, true) if entries.is_empty() => Some("No favorite models"),
             _ if entries.is_empty() => Some("No matching models"),
             _ => None,
@@ -1309,6 +1344,7 @@ impl Render for ModelList {
                     .border_r_1()
                     .border_color(content(0.07))
                     .child(self.tab(ModelTab::Favorites, cx))
+                    .children(self.local_tab().map(|tab| self.tab(tab, cx)))
                     .children(
                         Kind::ALL
                             .into_iter()
@@ -1350,6 +1386,7 @@ impl Render for ModelList {
                             .child(div().flex_1().min_w_0().child(self.search.clone()))
                             .children(self.omp_toggle(cx)),
                     )
+                    .children(self.local_controls(cx))
                     .child(
                         div()
                             .id("model-list")
@@ -1414,24 +1451,33 @@ impl Render for ModelList {
 impl ModelList {
     fn render_quick(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
-            _ => None,
-        };
+        let kind = self.tab_runner();
         let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
         let query = !self.query(cx).is_empty();
-        let empty = entries.is_empty().then(|| {
-            if query {
-                "No matching models"
-            } else if kind.is_none() {
-                "No favorite models"
+        let empty = if self.tab == ModelTab::Local {
+            if !entries.is_empty() {
+                None
             } else if loading {
-                "Loading models…"
+                Some("Loading models…")
+            } else if kind.is_some_and(|k| self.errors.iter().any(|(agent, _)| *agent == k)) {
+                Some("Model discovery failed. Reopen the picker to retry.")
             } else {
-                "No models"
+                self.local_empty(query)
             }
-        });
-        let favorites = kind.is_none();
+        } else {
+            entries.is_empty().then(|| {
+                if query {
+                    "No matching models"
+                } else if kind.is_none() {
+                    "No favorite models"
+                } else if loading {
+                    "Loading models…"
+                } else {
+                    "No models"
+                }
+            })
+        };
+        let favorites = self.tab == ModelTab::Favorites;
         let rows: Vec<AnyElement> = entries
             .into_iter()
             .enumerate()
@@ -1518,6 +1564,7 @@ impl ModelList {
             })
             .collect();
         let tabs: Vec<ModelTab> = std::iter::once(ModelTab::Favorites)
+            .chain(self.local_tab())
             .chain(
                 Kind::ALL
                     .into_iter()
@@ -1564,15 +1611,23 @@ impl ModelList {
                     .children(tabs.into_iter().map(|tab| {
                         let selected = self.tab == tab;
                         let id: SharedString = match tab {
+                            ModelTab::Local => "quick-tab-local".into(),
                             ModelTab::Favorites => "quick-tab-favorites".into(),
                             ModelTab::Harness(kind) => format!("quick-tab-{}", kind.id()).into(),
                         };
                         let label = match tab {
+                            ModelTab::Local => "Local models",
                             ModelTab::Favorites => "Favorites",
                             ModelTab::Harness(kind) => kind.label(),
                         };
                         div()
                             .id(id.clone())
+                            .when(tab == ModelTab::Local, |d| {
+                                d.debug_selector(|| "local-model-tab".into())
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ModelTooltip("Local models".into())).into()
+                                    })
+                            })
                             .role(Role::Tab)
                             .aria_label(label)
                             .aria_selected(selected)
@@ -1590,6 +1645,9 @@ impl ModelList {
                                 d.opacity(0.4).hover(|s| s.opacity(1.).bg(content(0.06)))
                             })
                             .child(match tab {
+                                ModelTab::Local => icon("terminal", 16.)
+                                    .text_color(content(1.))
+                                    .into_any_element(),
                                 ModelTab::Favorites => {
                                     icon(if selected { "star-filled" } else { "star" }, 16.)
                                         .text_color(content(1.))
@@ -1620,12 +1678,17 @@ impl ModelList {
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .children(self.omp_toggle(cx)),
             )
+            .children(self.local_controls(cx))
             .child(
                 div()
                     .id("quick-model-list")
                     .role(Role::ListBox)
                     .aria_label("Models")
-                    .h(px(240.))
+                    .h(px(if self.tab == ModelTab::Local {
+                        206.
+                    } else {
+                        240.
+                    }))
                     .flex_shrink_0()
                     .overflow_y_scroll()
                     .p_2()
