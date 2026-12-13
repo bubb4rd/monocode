@@ -241,6 +241,22 @@ fn providers_page_hides_uninstalled_and_lets_users_add_and_remove_elements(
     visual.simulate_resize(size(px(1200.), px(1600.)));
     visual.run_until_parked();
 
+    assert!(visual.debug_bounds("local-agent-setup").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            let pi = view
+                .discovery
+                .binaries
+                .iter_mut()
+                .find(|(kind, _)| *kind == Kind::Pi)
+                .unwrap();
+            pi.1 = Some(PathBuf::from("/usr/local/bin/pi"));
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("local-agent-setup").is_none());
+    assert!(visual.debug_bounds("settings-select-pi").is_some());
     assert!(visual.debug_bounds("settings-select-claude").is_some());
     assert!(visual.debug_bounds("settings-select-codex").is_some());
     assert!(visual.debug_bounds("settings-select-antigravity").is_none());

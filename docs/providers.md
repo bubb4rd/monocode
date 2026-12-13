@@ -20,4 +20,14 @@ One provider is enough. MonoCode probes for each CLI at startup and disables the
 
 Once a provider is installed and signed in, open a project folder in MonoCode, choose that agent, and send a message. For sessions on another machine, install and authenticate the providers on the host as described in [remote access](remote-access.md).
 
+## Local and Tailscale models in Monocode Native
+
+In **Settings → Providers → Local models**, scan for servers or add an OpenAI-compatible server by address. Turn on **Search my tailnet** to include Tailscale devices. Newly discovered servers start disabled. Enable the servers you want to use.
+
+Discovery works without an agent. To chat, install either Pi or omp and make it visible in **Agent CLIs**. Return to Providers after installation or click **Check again**.
+
+In the model picker or Quick Composer, choose **Local** using the terminal icon. If both agents are available, select one under **Run with**. Monocode remembers that preference and uses the other agent if the preferred one is missing or hidden. The server label beside each model identifies its source. A saved server can be offline even when its models are listed.
+
+The Local tab is for local workspaces. Remote workspaces use the agents and models on the remote host.
+
 To run MonoCode from a checkout, see [building from source](building.md). Return to the [README](../README.md) for desktop downloads.
