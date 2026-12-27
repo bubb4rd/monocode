@@ -8,6 +8,7 @@ mod commands;
 pub(crate) mod composer_features;
 mod composer_shelf;
 mod edit_last_turn;
+mod find;
 mod follow_up;
 pub(crate) mod git_actions;
 mod history;
@@ -173,6 +174,8 @@ pub(crate) struct Conversation {
     history_unloaded: bool,
     history_actions: std::collections::VecDeque<history::HistoryAction>,
     pending_search: Option<(usize, String)>,
+    find: find::State,
+    _find_observation: Subscription,
     loading: bool,
     pub(crate) busy: bool,
     /// The UI is idle; serialize the next launch behind the worker's last save.
@@ -259,6 +262,37 @@ impl Drop for Conversation {
     }
 }
 impl Conversation {
+    pub(crate) fn bind(cx: &mut gpui::App) {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                &format!("{modifier}-f"),
+                crate::file_editor::Find,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new("f3", crate::file_editor::FindNext, Some("Session")),
+            gpui::KeyBinding::new(
+                "shift-f3",
+                crate::file_editor::FindPrevious,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-g"),
+                crate::file_editor::FindNext,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-shift-g"),
+                crate::file_editor::FindPrevious,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new("escape", crate::file_editor::DismissSearch, Some("Session")),
+        ]);
+    }
     /// Seed workspace metadata before an unloaded blank can render or submit.
     /// Loaded/running conversations keep their current agent settings.
     pub(crate) fn restore_worktree(
@@ -550,6 +584,7 @@ impl Conversation {
             view.file_link_base = Some(summary.cwd.clone());
             view
         });
+        let find_observation = cx.observe(&transcript, |this, _, cx| this.pump_find(cx));
         let activity_state = cx.subscribe(
             &transcript,
             |_, _, _: &crate::transcript::ActivityStateChanged, cx| {
@@ -589,6 +624,7 @@ impl Conversation {
             })
         });
         perf_prompt(cx);
+        let find = find::State::new(cx);
         Self {
             editing_last_turn: Default::default(),
             btw: None,
@@ -631,6 +667,8 @@ impl Conversation {
             history_unloaded: false,
             history_actions: Default::default(),
             pending_search: None,
+            find,
+            _find_observation: find_observation,
             loading: false,
             busy: false,
             stopping: false,
@@ -1937,6 +1975,29 @@ impl Conversation {
         }
         let kind = Kind::from_id(&self.summary.provider);
         self.attach_account(cx);
+        if self.is_remote()
+            && let Some((cached, false)) =
+                monocode_core::catalog::cached_full_remote_catalog(&self.summary.cwd)
+            && cached.providers.contains(&kind)
+            && !cached.errors.contains_key(&kind)
+            && let Some(models) = cached.models.get(&kind).filter(|m| !m.is_empty())
+        {
+            self.catalog_epoch += 1;
+            self.catalog = models.clone();
+            if self.model.is_none() {
+                self.model = self
+                    .catalog
+                    .iter()
+                    .find(|model| model.default)
+                    .or_else(|| self.catalog.first())
+                    .map(|model| model.id.clone());
+                self.settings.model = self.model.clone();
+                self.save_settings(cx);
+            }
+            cx.emit(SessionChanged);
+            cx.notify();
+            return;
+        }
         self.catalog_epoch += 1;
         let epoch = self.catalog_epoch;
         let account = self.settings.account.clone();
@@ -3850,6 +3911,7 @@ mod composer_motion_tests {
 }
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pump_find(cx);
         if self._input_focus.is_none() {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([
@@ -4005,6 +4067,7 @@ impl Render for Conversation {
             )
             .when_some(self.btw.as_ref(), |d, sheet| d.child(sheet.clone()))
             .children(remote_plan)
+            .children(self.find_panel(cx))
             .into_any()
     }
 }

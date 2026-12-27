@@ -893,6 +893,7 @@ impl Conversation {
                             .wrap(composer, card, &focus, window, cx)
                     }),
             )
+            .children(self.find_panel(cx))
             .into_any_element()
     }
 

@@ -532,6 +532,7 @@ fn main() {
             inline_html::bind(cx);
             composer_completion::bind(cx);
             file_editor::bind(cx);
+            conversation::Conversation::bind(cx);
             popover::bind(cx);
             cx.set_prompt_builder(modal::prompt_builder);
             explorer::bind(cx);

@@ -49,6 +49,7 @@ impl ModelList {
         if let Some(kind) = self.tab_runner()
             && !self.catalogs.iter().any(|(k, _)| *k == kind)
             && !self.errors.iter().any(|(k, _)| *k == kind)
+            && !self.missing.contains(&kind)
         {
             self.discover(kind, cx);
         }
