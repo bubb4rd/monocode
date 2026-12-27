@@ -1,7 +1,7 @@
 //! Persisted automations, scheduling, event deduplication, and run history.
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -666,9 +666,15 @@ impl Service {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
         }
-        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
+        // The session store writes to this file too. A transaction takes the
+        // write lock when it begins, so it waits for the session store for
+        // up to the busy timeout. Example: Run now on "Review work" waits
+        // while a turn saves its reply. A DEFERRED transaction reads first,
+        // and then it fails at once with "database is locked".
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e| e.to_string())?;
         ensure_tables(&conn).map_err(|e| e.to_string())?;
@@ -1674,5 +1680,30 @@ mod tests {
         assert_eq!(retried.len(), 1);
         assert_eq!(retried[0].automation.id, failing.id);
         assert_eq!(service.runs(&healthy.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_manual_run_waits_while_another_connection_writes() {
+        // The user presses Run now on the automation "Review work". At the
+        // same time, a turn saves its reply on the session store's
+        // connection. The run waits for that save, and then it starts. A run
+        // that reads first and writes after it fails at once with
+        // "database is locked".
+        use std::time::{Duration, Instant};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("monocode.db");
+        // The session database of the app uses WAL mode.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode=WAL;")
+            .unwrap();
+        let mut service = Service::open(&path).unwrap();
+        let automation = save(&mut service, vec![]);
+        let started = Instant::now();
+        let writer = crate::store::other_writer::hold_write_lock(&path, Duration::from_millis(300));
+        let run = service.run_now(&automation.id, now_millis()).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        writer.join().unwrap();
+        assert_eq!(run.trigger, "manual");
     }
 }

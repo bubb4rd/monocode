@@ -15,7 +15,7 @@ use crate::{
     context::Usage,
     transcript::{Row, Transcript},
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -246,8 +246,19 @@ impl Store {
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
         };
-        let conn = sql(Connection::open_with_flags(path, flags))?;
+        let mut conn = sql(Connection::open_with_flags(path, flags))?;
         sql(conn.busy_timeout(std::time::Duration::from_secs(5)))?;
+        if !read_only {
+            // A transaction takes the write lock when it begins. Other
+            // connections write to this file too: automations and the
+            // desktop app. SQLite waits for them for up to the busy
+            // timeout, but it does not wait when a transaction that already
+            // read starts to write. Example: a turn saves its reply while
+            // an automation writes a run. A DEFERRED save reads first, and
+            // then it fails at once with "database is locked". An IMMEDIATE
+            // save waits for the other writer, and then it writes.
+            conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        }
         sql(conn.execute_batch("PRAGMA foreign_keys=ON;"))?;
         if !exists && !read_only {
             sql(conn.execute_batch("PRAGMA journal_mode=WAL;"))?;

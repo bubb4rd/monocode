@@ -78,7 +78,8 @@ impl PendingSave {
                 store.save_context_usage(session, context)?;
             }
         }
-        // Keep pending changes after a failed write so final cleanup retries.
+        // A failed write returns above and keeps the pending changes, so a
+        // later save writes them again.
         self.from = None;
         self.context_dirty = false;
         self.last_flush = now;
@@ -105,6 +106,14 @@ impl PendingSave {
         self.last_flush = now;
         Ok(())
     }
+}
+
+/// The store reports this error when another connection holds the database
+/// for longer than the busy timeout. A later save can succeed, so a turn that
+/// streams goes on. Example: the desktop app writes a large conversation
+/// while the agent's test run streams its output.
+pub(super) fn busy(error: &str) -> bool {
+    error.contains("database is locked")
 }
 
 pub(super) fn save_turn_receipt(
@@ -202,6 +211,61 @@ mod tests {
                 .unwrap(),
             Some("1".into())
         );
+    }
+
+    #[test]
+    fn a_failed_save_keeps_its_rows_for_a_later_save() {
+        // A save fails while another connection holds the database. The
+        // reply stays pending, and a later save writes it.
+        struct Directory(std::path::PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let directory = Directory(std::env::temp_dir().join(format!(
+            "monocode-pending-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        std::fs::create_dir_all(&directory.0).unwrap();
+        let path = directory.0.join("sessions.db");
+        let mut store = Store::open_monocode(&path).unwrap();
+        let id = store.create("codex", "/project").unwrap().id;
+        let mut transcript = Transcript::default();
+        transcript.begin("user");
+        transcript.append("Run the tests");
+        transcript.begin("assistant");
+        store.write_rows(id, 0, &transcript.rows).unwrap();
+        let store: Database = Arc::new(Mutex::new(store));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other
+            .execute_batch(
+                "CREATE TRIGGER saves_fail BEFORE UPDATE ON sessions
+                 BEGIN SELECT RAISE(ABORT, 'database is locked'); END;",
+            )
+            .unwrap();
+        let now = Instant::now();
+        let mut pending = PendingSave::new(true, now);
+        pending.changed(transcript.append("The tests pass."));
+        let error = pending
+            .flush(&store, id, &transcript, &Default::default(), now)
+            .unwrap_err();
+        assert!(busy(&error));
+        assert!(!busy("disk I/O error"));
+        assert!(pending.due(true, now));
+        other.execute_batch("DROP TRIGGER saves_fail;").unwrap();
+        pending
+            .flush(&store, id, &transcript, &Default::default(), now)
+            .unwrap();
+        assert_eq!(
+            locked(&store).unwrap().load(id).unwrap().rows,
+            transcript.rows
+        );
+        assert!(!pending.due(true, now));
     }
 
     #[test]

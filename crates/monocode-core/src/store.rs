@@ -1174,6 +1174,31 @@ impl Store {
     }
 }
 
+/// Test support for the writers that share one session database.
+#[cfg(test)]
+pub(crate) mod other_writer {
+    use std::{path::Path, thread::JoinHandle, time::Duration};
+
+    /// A second connection takes the write lock of the database at `path`
+    /// and keeps it for `hold`. The lock is held when this function returns.
+    /// Example: an automation saves a run while a turn saves its reply.
+    pub(crate) fn hold_write_lock(path: &Path, hold: Duration) -> JoinHandle<()> {
+        let other = rusqlite::Connection::open(path).unwrap();
+        other.busy_timeout(Duration::from_secs(5)).unwrap();
+        other
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS other_writer(body TEXT NOT NULL);
+                 BEGIN IMMEDIATE;
+                 INSERT INTO other_writer VALUES('Another connection is writing.');",
+            )
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(hold);
+            other.execute_batch("COMMIT").unwrap();
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

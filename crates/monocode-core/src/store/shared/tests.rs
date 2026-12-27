@@ -641,6 +641,31 @@ fn concurrent_desktop_changes_are_never_overwritten() {
 }
 
 #[test]
+fn a_save_waits_while_another_connection_writes() {
+    // A turn streams its reply. At the same time, another connection writes
+    // to the shared database. The turn's save waits for that write, and then
+    // it writes the reply. A save that reads first and writes after it fails
+    // at once with "database is locked".
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monocode.db");
+    let mut store = Store::open_monocode(&path).unwrap();
+    let (id, _) = saved(
+        &store,
+        json!([{"id":"u","role":"user","text":"Run the tests"}]),
+    );
+    let mut t = store.load(id).unwrap();
+    let from = t.begin("assistant");
+    t.append("The tests pass.");
+    let started = Instant::now();
+    let writer = crate::store::other_writer::hold_write_lock(&path, Duration::from_millis(300));
+    store.write_rows(id, from, &t.rows[from..]).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    writer.join().unwrap();
+    assert_eq!(store.load(id).unwrap().rows[from].text, "The tests pass.");
+}
+
+#[test]
 fn configuring_the_same_provider_preserves_its_resume_id() {
     let store = Store::open_monocode(Path::new(":memory:")).unwrap();
     let (id, _) = saved(&store, json!([]));

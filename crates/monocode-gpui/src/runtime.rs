@@ -19,6 +19,8 @@ mod handoff;
 mod handoff_tests;
 mod persistence;
 pub(crate) mod remote;
+#[cfg(all(test, unix))]
+mod save_tests;
 mod visual_discovery;
 #[cfg(all(test, unix))]
 mod visual_tests;
@@ -880,51 +882,69 @@ fn run_turn_using(
                     boundary = true;
                 }
                 let now = std::time::Instant::now();
-                let publication_result = (|| {
-                    if pending.due(boundary, now) {
-                        pending.flush(&store, summary.id, &transcript, &context, now)?;
+                let saved = if pending.due(boundary, now) {
+                    pending.flush(&store, summary.id, &transcript, &context, now)
+                } else {
+                    Ok(())
+                };
+                // A save that fails on a busy database keeps its rows, and a
+                // later save writes them. The turn goes on, because the end of
+                // the turn stops the agent's commands. Example: the desktop
+                // app holds the database for longer than the busy timeout,
+                // and the agent's test run continues. Another failed save
+                // ends the turn.
+                if let Err(error) = &saved {
+                    if !persistence::busy(error) {
+                        for publication in publications {
+                            let _ = publication.reply.send(Err(error.clone()));
+                        }
+                        return Err(error.clone());
                     }
-                    publish(
-                        &tx,
-                        &cancel,
-                        Update {
-                            worktree_cwd: None,
-                            commands,
-                            provider_turn_id,
-                            turn_ready,
-                            follow_up_delivered,
-                            follow_up_errors,
-                            delivered: None,
-                            start,
-                            rows: transcript.rows[start..].to_vec(),
-                            provider_id: changed_id,
-                            model,
-                            config_model,
-                            config_settings,
-                            title: None,
-                            context: context_changed.then_some(context),
-                            metrics,
-                            usage_limit: None,
-                            background,
-                            approvals,
-                            approvals_resolved,
-                            questions,
-                            questions_resolved,
-                            handoff,
-                            status,
-                            finished: false,
-                        },
-                    )
-                })();
+                    log::warn!(
+                        "Session {}: a save failed, and the next save tries again: {error}",
+                        summary.id
+                    );
+                }
+                let published = publish(
+                    &tx,
+                    &cancel,
+                    Update {
+                        worktree_cwd: None,
+                        commands,
+                        provider_turn_id,
+                        turn_ready,
+                        follow_up_delivered,
+                        follow_up_errors,
+                        delivered: None,
+                        start,
+                        rows: transcript.rows[start..].to_vec(),
+                        provider_id: changed_id,
+                        model,
+                        config_model,
+                        config_settings,
+                        title: None,
+                        context: context_changed.then_some(context),
+                        metrics,
+                        usage_limit: None,
+                        background,
+                        approvals,
+                        approvals_resolved,
+                        questions,
+                        questions_resolved,
+                        handoff,
+                        status,
+                        finished: false,
+                    },
+                );
                 // A tool succeeds only after both durable storage and the live
                 // transcript update have accepted the visual.
                 for publication in publications {
-                    let result = publication_result.as_ref().map(|_| {
+                    let result = saved.clone().and(published.clone()).map(|()| {
                         serde_json::json!({"id":publication.document.id,"title":publication.document.title,"saved":true})
-                    }).map_err(Clone::clone);
+                    });
                     let _ = publication.reply.send(result);
                 }
-                publication_result
+                published
             })
         });
         if result.is_ok()
