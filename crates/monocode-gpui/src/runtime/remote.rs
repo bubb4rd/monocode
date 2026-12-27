@@ -39,6 +39,7 @@ fn update(status: impl Into<String>, finished: bool) -> Update {
         handoff: None,
         status: status.into(),
         steers_settled: false,
+        kept_unsaved: false,
         finished,
     }
 }
