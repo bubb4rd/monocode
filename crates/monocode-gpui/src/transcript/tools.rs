@@ -12,7 +12,7 @@ pub(crate) enum ToolOutputMode {
     Off,
     /// Stay compact while running, but let any tool call expand on click.
     Expand,
-    /// Stream live output for running/active commands and expand any tool on click.
+    /// Stream live output for running commands and expand any tool on click.
     #[default]
     Live,
 }
@@ -39,21 +39,6 @@ struct InputDetail {
     is_diff: bool,
     /// Whether this input carries meaningful detail beyond the one-line caption.
     rich: bool,
-}
-
-/// Whether this tool call should auto-display its output while active in Live mode.
-fn is_live_result_tool(tool: &ToolCall, shown: &ToolPresentation) -> bool {
-    if shown.action == "Run" {
-        return true;
-    }
-    let name = tool.name.to_ascii_lowercase();
-    if matches!(
-        name.as_str(),
-        "bash" | "commandexecution" | "shell" | "execute" | "exec_command" | "run_command"
-    ) {
-        return true;
-    }
-    !matches!(shown.action.as_str(), "Read" | "List" | "Find" | "Search")
 }
 
 /// Format structured or multi-line tool input for the expanded detail drawer.
@@ -372,11 +357,9 @@ impl TranscriptView {
         tool: ToolCall,
         start: usize,
         tiled: bool,
-        live: bool,
-        tail: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.tool_line(tool, start, None, None, tiled, live, tail, cx)
+        self.tool_line(tool, start, None, None, tiled, cx)
     }
 
     pub(super) fn tool_in(
@@ -387,11 +370,9 @@ impl TranscriptView {
         width: Option<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let running = tool.state == ToolState::Running;
-        self.tool_line(tool, start, scope, width, false, running, running, cx)
+        self.tool_line(tool, start, scope, width, false, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn tool_line(
         &mut self,
         tool: ToolCall,
@@ -399,8 +380,6 @@ impl TranscriptView {
         scope: Option<&str>,
         width: Option<gpui::Pixels>,
         tiled: bool,
-        live: bool,
-        tail: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(panel) = tasks::render(self, &tool, start, width, cx) {
@@ -524,8 +503,7 @@ impl TranscriptView {
         let auto_live = mode == ToolOutputMode::Live
             && has_output
             && manual_override.is_none()
-            && (tool.state == ToolState::Running
-                || (live && tail && is_live_result_tool(&tool, &shown)));
+            && tool.state == ToolState::Running;
         let manual_open = manual_override == Some(true);
         let is_open = manual_open || auto_live;
         let has_detail = match mode {

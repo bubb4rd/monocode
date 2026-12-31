@@ -5664,7 +5664,7 @@ impl TranscriptView {
                         div()
                             .when(tiled, |d| d.min_w_0().flex_1())
                             .opacity(step_opacity)
-                            .child(self.tool(*call, message_start, tiled, live, tail, cx)),
+                            .child(self.tool(*call, message_start, tiled, cx)),
                     )
                     .into_any_element()
             }
