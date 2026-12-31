@@ -82,14 +82,40 @@ pub(crate) struct OpenPath(pub String);
 
 /// File links may include a one-based line and column (`:12:4` or `#L12`).
 pub(crate) fn file_location(raw: &str, cwd: &str) -> (String, Option<(usize, usize)>) {
-    let mut path = raw.strip_prefix("file://").unwrap_or(raw).to_owned();
+    let trimmed = raw.trim();
+    let (is_file_url, mut path) = match monocode_core::files::strip_file_url_prefix(trimmed) {
+        Some(rest) => (true, rest.to_owned()),
+        None => (false, trimmed.to_owned()),
+    };
     let mut location = None;
-    if let Some((file, line)) = path.rsplit_once("#L")
-        && let Ok(line) = line.split('-').next().unwrap_or("").parse::<usize>()
+    if let Some((file, fragment)) = path.rsplit_once('#')
+        && !file.is_empty()
     {
-        location = Some((line.max(1), 1));
+        if let Some(line_spec) = fragment
+            .strip_prefix('L')
+            .or_else(|| fragment.strip_prefix('l'))
+            && let Some((line, col)) = parse_hash_line_spec(line_spec)
+        {
+            location = Some((line, col));
+            path = file.into();
+        } else if is_file_url
+            || (!fragment.contains(['/', '\\'])
+                && file
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|name| name.contains('.')))
+        {
+            path = file.into();
+        }
+    }
+    if is_file_url
+        && let Some((file, _query)) = path.split_once('?')
+        && !file.is_empty()
+    {
         path = file.into();
-    } else if let Some((prefix, number)) = path.rsplit_once(':')
+    }
+    if location.is_none()
+        && let Some((prefix, number)) = path.rsplit_once(':')
         && let Ok(last) = number.parse::<usize>()
     {
         if let Some((file, line)) = prefix.rsplit_once(':')
@@ -102,7 +128,7 @@ pub(crate) fn file_location(raw: &str, cwd: &str) -> (String, Option<(usize, usi
             path = prefix.into();
         }
     }
-    if raw.starts_with("file://") || raw.contains('%') {
+    if is_file_url || path.contains('%') {
         let bytes = path.as_bytes();
         let mut decoded = Vec::new();
         let mut at = 0;
@@ -121,8 +147,20 @@ pub(crate) fn file_location(raw: &str, cwd: &str) -> (String, Option<(usize, usi
         }
         path = String::from_utf8_lossy(&decoded).into_owned();
     }
-    let path = document::resolve_path(std::path::Path::new(&path), std::path::Path::new(cwd));
+    let normalized = monocode_core::files::strip_windows_url_leading_slash(&path);
+    let path = document::resolve_path(std::path::Path::new(normalized), std::path::Path::new(cwd));
     (path.to_string_lossy().into_owned(), location)
+}
+
+fn parse_hash_line_spec(spec: &str) -> Option<(usize, usize)> {
+    let head = spec.split('-').next().unwrap_or("");
+    if let Some((line, col)) = head.split_once(['C', 'c']) {
+        let line = line.parse::<usize>().ok()?;
+        let col = col.parse::<usize>().ok()?;
+        return Some((line.max(1), col.max(1)));
+    }
+    let line = head.parse::<usize>().ok()?;
+    Some((line.max(1), 1))
 }
 
 pub(crate) enum FileEvent {
@@ -1113,14 +1151,7 @@ impl gpui::Render for FileEditor {
                             .hover(|s| s.bg(content(0.1)))
                             .child("Open externally")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                cx.open_url(&format!(
-                                    "file://{}",
-                                    this.path
-                                        .replace('%', "%25")
-                                        .replace(' ', "%20")
-                                        .replace('#', "%23")
-                                        .replace('?', "%3F")
-                                ))
+                                cx.open_url(&monocode_core::files::file_url_for_path(&this.path))
                             })),
                     )
                 })
@@ -1400,21 +1431,81 @@ mod tests {
     }
     #[test]
     fn file_links_resolve_relative_paths_and_line_locations() {
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let expect = |p: &str| p.replace('/', sep);
         assert_eq!(
             file_location("src/../main.rs:12:4", "/project"),
-            ("/project/main.rs".into(), Some((12, 4)))
+            (expect("/project/main.rs"), Some((12, 4)))
         );
         assert_eq!(
             file_location("file:///project/my%20file.rs#L3", "/elsewhere"),
-            ("/project/my file.rs".into(), Some((3, 1)))
+            (expect("/project/my file.rs"), Some((3, 1)))
         );
         assert_eq!(
             file_location("./README.md", "/project"),
-            ("/project/README.md".into(), None)
+            (expect("/project/README.md"), None)
         );
         assert_eq!(
             file_location("/tmp/a.rs:0", "/project"),
-            ("/tmp/a.rs".into(), Some((1, 1)))
+            (expect("/tmp/a.rs"), Some((1, 1)))
+        );
+        assert_eq!(
+            file_location("./README.md#install", "/project"),
+            (expect("/project/README.md"), None)
+        );
+        assert_eq!(
+            file_location("file:///project/C%23/Program.cs#L12C4", "/elsewhere"),
+            (expect("/project/C#/Program.cs"), Some((12, 4)))
+        );
+        assert_eq!(
+            file_location("C#/Program.cs", "/project"),
+            (expect("/project/C#/Program.cs"), None)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_links_resolve_windows_file_urls_without_drive_relative_corruption() {
+        let cwd = r"C:\Users\dev\OneDrive\Documents\Work (local)\example";
+        let expected = r"C:\Users\dev\.agents\skills\voice\references\examples.md";
+
+        for raw in [
+            "file:///C:/Users/dev/.agents/skills/voice/references/examples.md",
+            "FILE:///C:/Users/dev/.agents/skills/voice/references/examples.md",
+            "file://localhost/C:/Users/dev/.agents/skills/voice/references/examples.md",
+            "file:///C%3A/Users/dev/.agents/skills/voice/references/examples.md",
+            "file://C:/Users/dev/.agents/skills/voice/references/examples.md",
+            "/C:/Users/dev/.agents/skills/voice/references/examples.md",
+            "file:///C:/Users/dev/.agents/skills/voice/references/examples.md#overview",
+        ] {
+            let (resolved, location) = file_location(raw, cwd);
+            assert_eq!(resolved, expected, "raw={raw}");
+            assert_eq!(location, None, "raw={raw}");
+            // Markdown preview resolves links once, and Shell's OpenPath resolves again.
+            assert_eq!(
+                file_location(&resolved, cwd),
+                (expected.into(), None),
+                "second pass raw={raw}"
+            );
+        }
+
+        assert_eq!(
+            file_location(
+                "file:///C:/Users/dev/OneDrive/Documents/Work (local)/example/src/data/projects.ts#L12-L20",
+                cwd,
+            ),
+            (
+                r"C:\Users\dev\OneDrive\Documents\Work (local)\example\src\data\projects.ts".into(),
+                Some((12, 1)),
+            )
+        );
+        assert_eq!(
+            file_location("file:///C:/Users/dev/My%20File.rs:12:4", cwd),
+            (r"C:\Users\dev\My File.rs".into(), Some((12, 4)))
+        );
+        assert_eq!(
+            file_location(r"C:\repo\C#\Program.cs", cwd),
+            (r"C:\repo\C#\Program.cs".into(), None)
         );
     }
 

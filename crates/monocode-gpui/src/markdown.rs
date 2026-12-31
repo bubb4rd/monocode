@@ -788,7 +788,8 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
             if let Some(target) = target
                 && !target.starts_with('#')
                 && !target.starts_with("mailto:")
-                && (!target.contains("://") || target.starts_with("file://"))
+                && (!target.contains("://")
+                    || monocode_core::files::strip_file_url_prefix(&target).is_some())
             {
                 let (path, location) = crate::file_editor::file_location(&target, base);
                 run.style.link = Some(location.map_or_else(
@@ -896,7 +897,9 @@ fn open_link(url: &str, external: bool, window: &mut Window, cx: &mut App) {
     }
     if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
         cx.open_url(url);
-    } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
+    } else if !url.starts_with('#')
+        && (!url.contains("://") || monocode_core::files::strip_file_url_prefix(url).is_some())
+    {
         window.dispatch_action(Box::new(crate::file_editor::OpenPath(url.into())), cx);
     }
 }
@@ -1286,14 +1289,44 @@ mod file_link_tests {
         let Part::Text { runs, .. } = row.part else {
             panic!()
         };
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let expect = |p: &str| p.replace('/', sep);
         assert_eq!(runs[0].text, "source");
-        assert_eq!(runs[0].style.link.as_deref(), Some("/project/main.rs:5:1"));
+        assert_eq!(
+            runs[0].style.link.as_deref(),
+            Some(expect("/project/main.rs:5:1").as_str())
+        );
         assert_eq!(runs[1].text, "src/lib.rs");
         assert_eq!(
             runs[1].style.link.as_deref(),
-            Some("/project/docs/src/lib.rs")
+            Some(expect("/project/docs/src/lib.rs").as_str())
         );
         assert_eq!(runs[2].style.link.as_deref(), Some("https://example.com"));
+
+        #[cfg(windows)]
+        {
+            let runs = vec![InlineRun {
+                text: "examples.md".into(),
+                style: InlineStyle {
+                    link: Some(
+                        "file:///C:/Users/dev/.agents/skills/voice/references/examples.md".into(),
+                    ),
+                    ..Default::default()
+                },
+            }];
+            let mut row = rows(&Block::Paragraph { runs }).remove(0);
+            resolve_file_links(
+                &mut row,
+                r"C:\Users\dev\OneDrive\Documents\Work (local)\example",
+            );
+            let Part::Text { runs, .. } = row.part else {
+                panic!()
+            };
+            assert_eq!(
+                runs[0].style.link.as_deref(),
+                Some(r"C:\Users\dev\.agents\skills\voice\references\examples.md")
+            );
+        }
     }
 
     #[test]

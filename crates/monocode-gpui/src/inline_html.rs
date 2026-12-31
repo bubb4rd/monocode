@@ -1251,13 +1251,11 @@ impl gpui::Render for HtmlModal {
                                                 .cursor_pointer()
                                                 .child("Open in Browser")
                                                 .on_click(move |_, _, cx| {
-                                                    cx.open_url(&format!(
-                                                        "file://{}",
-                                                        path.replace('%', "%25")
-                                                            .replace(' ', "%20")
-                                                            .replace('#', "%23")
-                                                            .replace('?', "%3F")
-                                                    ));
+                                                    cx.open_url(
+                                                        &monocode_core::files::file_url_for_path(
+                                                            &path,
+                                                        ),
+                                                    );
                                                 }),
                                         )
                                     })

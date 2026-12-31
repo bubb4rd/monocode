@@ -803,13 +803,7 @@ impl gpui::Render for InlineMediaCard {
                             #[cfg(not(target_os = "macos"))]
                             {
                                 let path = video_path.to_string_lossy();
-                                cx.open_url(&format!(
-                                    "file://{}",
-                                    path.replace('%', "%25")
-                                        .replace(' ', "%20")
-                                        .replace('#', "%23")
-                                        .replace('?', "%3F")
-                                ));
+                                cx.open_url(&monocode_core::files::file_url_for_path(&path));
                             }
                         }))
                         .into_any_element()

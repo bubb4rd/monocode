@@ -346,16 +346,14 @@ fn parse_file_url(raw: &str) -> Option<PathBuf> {
         }
     }
     // Fallback for unescaped spaces in `file:///Users/me/my file.png`.
-    let stripped = raw
-        .strip_prefix("file://")
-        .or_else(|| raw.strip_prefix("FILE://"))?;
-    let path_str = stripped.strip_prefix("localhost").unwrap_or(stripped);
+    let path_str = crate::files::strip_file_url_prefix(raw)?;
     let path_str = strip_query_and_fragment(path_str);
     let decoded = percent_decode(path_str);
     if decoded.is_empty() {
         return None;
     }
-    Some(clean_path(Path::new(&decoded)))
+    let normalized = crate::files::strip_windows_url_leading_slash(&decoded);
+    Some(clean_path(Path::new(normalized)))
 }
 
 fn clean_path(path: &Path) -> PathBuf {
@@ -966,6 +964,17 @@ mod tests {
             file_url.source,
             MediaSource::LocalPath(PathBuf::from("/tmp/my diagram.svg"))
         );
+
+        #[cfg(windows)]
+        {
+            let win_url =
+                resolve_markdown_media("file:///C:/Users/me/my diagram.svg", None).unwrap();
+            assert_eq!(win_url.kind, MediaKind::Svg);
+            assert_eq!(
+                win_url.source,
+                MediaSource::LocalPath(PathBuf::from("C:\\Users\\me\\my diagram.svg"))
+            );
+        }
 
         let remote =
             resolve_markdown_media("media/demo.mp4", Some("remote://linux/home/dev")).unwrap();
