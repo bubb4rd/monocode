@@ -3,12 +3,12 @@
 use crate::{
     input::{self, Input},
     settings::{
-        SettingsView,
+        Section, SettingsView,
         widgets::{note, red, secondary_button},
     },
     theme::*,
 };
-use gpui::{AnyElement, Context, Role, SharedString, Task, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Role, SharedString, Task, Window, div, prelude::*, px, rgb};
 use monocode_core::local_models::{self, Config};
 
 const URL: &str = "local-model-url";
@@ -26,11 +26,78 @@ pub(in crate::settings) struct LocalModelsState {
 }
 
 impl SettingsView {
-    fn local_models_load(&mut self, cx: &mut Context<Self>) {
+    fn local_agent_installed(&self) -> bool {
+        self.discovery
+            .binaries
+            .iter()
+            .any(|(kind, path)| kind.is_pi() && path.is_some())
+    }
+
+    fn local_agent_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.discovery.binaries.is_empty() {
+            return None;
+        }
+        if self.local_agent_installed() {
+            let hidden = self.prefs.hidden_for(&self.provider_scope);
+            if self.discovery.binaries.iter().any(|(kind, path)| {
+                kind.is_pi() && path.is_some() && !hidden.iter().any(|id| id == kind.id())
+            }) {
+                return None;
+            }
+            return Some(note(
+                "Local models need a visible agent. In Agent CLIs, add Pi or omp and turn on Show in picker.",
+            ));
+        }
+        let guides = [
+            ("pi-setup", "Pi setup", "https://pi.dev/"),
+            ("omp-setup", "omp setup", "https://omp.sh/"),
+        ];
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(guides.map(|(id, label, url)| {
+                secondary_button(id, label, false, false)
+                    .child(label)
+                    .child(icon("external-link", 13.))
+                    .on_click(move |_, _, cx| cx.open_url(url))
+            }))
+            .child(self.refresh_button("local-agent-refresh", "Check again", cx));
+        Some(
+            div()
+                .id("local-agent-setup")
+                .debug_selector(|| "local-agent-setup".into())
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(content(0.05))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_size(px(13.))
+                .child("Install Pi or omp to use local models")
+                .child(div().text_size(px(12.)).text_color(content(0.65))
+                    .child("You can still scan and enable servers. Follow either setup guide, then return here to check for the agent."))
+                .child(actions)
+                .into_any_element(),
+        )
+    }
+
+    fn local_models_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.local_models.loaded {
             return;
         }
         self.local_models.loaded = true;
+        self._subscriptions
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active()
+                    && this.section == Section::Providers
+                    && !this.discovery_loading
+                    && !this.local_agent_installed()
+                {
+                    this.refresh(cx);
+                }
+            }));
         self.local_models.config = local_models::load();
         for (key, placeholder, secret) in [
             (URL, "http://gpu-box:11434 or host:port", false),
@@ -156,8 +223,12 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn local_models_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.local_models_load(cx);
+    pub(super) fn local_models_group(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.local_models_load(window, cx);
         let state = &self.local_models;
         let scanning = state.scanning;
         let action = div()
@@ -204,6 +275,7 @@ impl SettingsView {
             )],
         )];
 
+        rows.extend(self.local_agent_notice(cx));
         if state.adding {
             let busy = state.busy;
             rows.push(
@@ -261,8 +333,8 @@ impl SettingsView {
             let alias = target.as_ref().and_then(|t| t.get(&self.prefs.aliases));
             let on = endpoint.enabled;
             let count = match endpoint.models.len() {
-                1 => "1 model available.".to_owned(),
-                n => format!("{n} models available."),
+                1 => "1 model discovered.".to_owned(),
+                n => format!("{n} models discovered."),
             };
             rows.push(
                 div()
@@ -318,7 +390,7 @@ impl SettingsView {
                         div()
                             .id(SharedString::from(format!("local-model-toggle-{ix}")))
                             .role(Role::Switch)
-                            .aria_label(format!("Use {} in Pi", endpoint.label))
+                            .aria_label(format!("Enable {} for local models", endpoint.label))
                             .aria_toggled(if on {
                                 gpui::Toggled::True
                             } else {
@@ -364,7 +436,9 @@ impl SettingsView {
             Some("local-models"),
             false,
             "Local models",
-            Some("Use Ollama and other OpenAI-compatible servers in Pi and omp.".into()),
+            Some(
+                "Enable an OpenAI-compatible server, then choose Local in the model picker.".into(),
+            ),
             Some(action),
             rows,
         )

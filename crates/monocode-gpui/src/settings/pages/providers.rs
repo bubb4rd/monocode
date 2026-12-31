@@ -220,7 +220,11 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn providers_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn providers_page(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let p = self.prefs.clone();
         let binaries = self.discovery.binaries.clone();
         let waiting_for_binaries = self.discovery_loading && binaries.is_empty();
@@ -793,7 +797,7 @@ impl SettingsView {
                 clis,
             ),
             self.aliases_group(cx),
-            self.local_models_group(cx),
+            self.local_models_group(window, cx),
             self.group(
                 None,
                 false,
