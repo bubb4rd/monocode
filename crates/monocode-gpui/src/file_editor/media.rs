@@ -498,13 +498,8 @@ impl gpui::Render for MediaPreview {
                                 .bg(content(0.1))
                                 .child("Open externally")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.open_url(&format!(
-                                        "file://{}",
-                                        this.path
-                                            .replace('%', "%25")
-                                            .replace(' ', "%20")
-                                            .replace('#', "%23")
-                                            .replace('?', "%3F")
+                                    cx.open_url(&monocode_core::files::file_url_for_path(
+                                        &this.path,
                                     ))
                                 })),
                         )

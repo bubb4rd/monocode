@@ -523,12 +523,25 @@ fn looks_path(path: &str) -> bool {
             || (!path.contains(char::is_whitespace) && path.contains('.')))
 }
 fn display_path(path: &str, cwd: Option<&str>) -> String {
-    let path = path.strip_prefix("file://").unwrap_or(path);
-    cwd.and_then(|cwd| path.strip_prefix(cwd.trim_end_matches(['/', '\\'])))
-        .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')))
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(path)
-        .into()
+    let path = crate::files::strip_file_url_prefix(path).unwrap_or(path);
+    let path = crate::files::strip_windows_url_leading_slash(path);
+    if let Some(cwd) = cwd {
+        if let Some(rest) = path
+            .strip_prefix(cwd.trim_end_matches(['/', '\\']))
+            .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')))
+            .filter(|rest| !rest.is_empty())
+        {
+            return rest.into();
+        }
+        // Handle mixed `/` and `\` (and drive-letter case) on Windows paths.
+        if path.as_bytes().get(1) == Some(&b':') && cwd.as_bytes().get(1) == Some(&b':') {
+            let rel = crate::files::display_path(path, Some(cwd));
+            if rel != path.replace('\\', "/").trim_end_matches('/') {
+                return rel;
+            }
+        }
+    }
+    path.into()
 }
 /// Render argv faithfully enough to preserve quoted filenames in details.
 fn command_value(value: &Value) -> Option<String> {
@@ -944,6 +957,20 @@ mod tests {
         assert_eq!(
             display_path("/repository/file", Some("/repo")),
             "/repository/file"
+        );
+        assert_eq!(
+            display_path(
+                "file:///C:/Users/me/repo/src/main.rs",
+                Some("C:\\Users\\me\\repo")
+            ),
+            "src/main.rs"
+        );
+        assert_eq!(
+            display_path(
+                "file:///C:/Users/me/.agents/skills/voice/SKILL.md",
+                Some("C:\\Users\\me\\repo")
+            ),
+            "C:/Users/me/.agents/skills/voice/SKILL.md"
         );
     }
     #[test]

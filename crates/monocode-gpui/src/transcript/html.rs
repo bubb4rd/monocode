@@ -330,13 +330,7 @@ impl InlineHtmlCard {
     fn open_in_browser(&self, cx: &mut Context<Self>) {
         if let Some(path) = self.source.local_path() {
             let path = path.to_string_lossy();
-            cx.open_url(&format!(
-                "file://{}",
-                path.replace('%', "%25")
-                    .replace(' ', "%20")
-                    .replace('#', "%23")
-                    .replace('?', "%3F")
-            ));
+            cx.open_url(&monocode_core::files::file_url_for_path(&path));
         }
     }
 }

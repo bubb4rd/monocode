@@ -56,7 +56,7 @@ impl Target {
         }
         if url.is_empty()
             || url.starts_with(['#', '?'])
-            || (url.contains("://") && !url.starts_with("file://"))
+            || (url.contains("://") && !lower.starts_with("file://"))
         {
             return None;
         }

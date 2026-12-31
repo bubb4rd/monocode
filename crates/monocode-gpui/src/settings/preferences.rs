@@ -69,6 +69,10 @@ pub(crate) struct Preferences {
     /// A finished reply folds its work under "worked for"; off keeps the
     /// text and tool groups inline.
     pub fold_finished_work: bool,
+    /// How tool call inputs and results appear: "live" (stream active command
+    /// output and click any tool to expand), "expand" (click to expand only),
+    /// or "off" (errors and chained steps only).
+    pub tool_output: String,
     pub follow_up: String,
     pub model_controls: String,
     pub autocorrect: bool,
@@ -169,6 +173,7 @@ impl Default for Preferences {
             paced_reveal: true,
             collapse_tool_groups: false,
             fold_finished_work: true,
+            tool_output: "live".into(),
             follow_up: "steer".into(),
             model_controls: "menu".into(),
             autocorrect: false,

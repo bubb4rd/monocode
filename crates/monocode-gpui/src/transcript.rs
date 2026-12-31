@@ -1018,6 +1018,8 @@ pub(crate) struct TranscriptView {
     collapse_groups: bool,
     /// Finished replies fold their work under "worked for".
     fold_work: bool,
+    /// How tool call inputs and outputs are displayed.
+    tool_output: tools::ToolOutputMode,
     search_match: Option<(usize, String)>,
     highlights: HashMap<u64, Option<Arc<HighlightedDocument>>>,
     highlighting: HashSet<u64>,
@@ -2984,6 +2986,7 @@ impl TranscriptView {
             smooth_reveal: true,
             collapse_groups: false,
             fold_work: true,
+            tool_output: tools::ToolOutputMode::Live,
             search_match: None,
             highlights: HashMap::new(),
             highlighting: HashSet::new(),
@@ -3067,16 +3070,19 @@ impl TranscriptView {
     ) {
         let chat = p.transcript_layout == "chat" || self.mono;
         let anchor_prompts = p.anchor_prompts && !self.mono;
+        let tool_output = tools::ToolOutputMode::parse(&p.tool_output);
         if self.chat_layout == chat
             && self.anchor_prompts == anchor_prompts
             && self.smooth_reveal == p.paced_reveal
             && self.collapse_groups == p.collapse_tool_groups
             && self.fold_work == p.fold_finished_work
+            && self.tool_output == tool_output
         {
             return;
         }
         self.collapse_groups = p.collapse_tool_groups;
         self.fold_work = p.fold_finished_work;
+        self.tool_output = tool_output;
         self.chat_layout = chat;
         self.anchor_prompts = anchor_prompts;
         self.smooth_reveal = p.paced_reveal;

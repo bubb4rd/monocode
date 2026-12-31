@@ -185,8 +185,8 @@ fn resolve_openable(root: &Path, href: &str) -> Option<String> {
 
 fn openable_hint(root: &Path, href: &str) -> String {
     let mut value = href.trim().replace('\\', "/");
-    if let Some(rest) = value.strip_prefix("file://") {
-        value = rest.to_string();
+    if let Some(rest) = monocode_core::files::strip_file_url_prefix(&value) {
+        value = monocode_core::files::strip_windows_url_leading_slash(rest).to_string();
     }
     value = strip_location(&value).to_string();
     let base = root.to_string_lossy().replace('\\', "/");

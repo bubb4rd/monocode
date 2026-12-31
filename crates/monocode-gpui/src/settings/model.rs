@@ -412,6 +412,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "worked for collapse tool calls reply inline expanded history turns",
     ),
     (
+        "tool-output",
+        Section::Chat,
+        "Tool output",
+        "tool calls command stdout stderr result output expand live preview detail",
+    ),
+    (
         "follow-up",
         Section::Chat,
         "Follow-up behavior",

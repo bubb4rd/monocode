@@ -12,6 +12,60 @@ fn starts_with_drive(path: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// Strip a single leading `/` or `\` before a Windows drive root (`/C:/...` -> `C:/...`),
+/// as produced by stripping `file://` from RFC 8089 `file:///C:/...` URLs.
+pub fn strip_windows_url_leading_slash(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 4
+        && matches!(bytes[0], b'/' | b'\\')
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && matches!(bytes[3], b'/' | b'\\')
+    {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+/// Strip a `file://` scheme (case-insensitive) and optional `localhost` authority.
+pub fn strip_file_url_prefix(raw: &str) -> Option<&str> {
+    if !raw.get(..7)?.eq_ignore_ascii_case("file://") {
+        return None;
+    }
+    let rest = &raw[7..];
+    if rest
+        .get(..10)
+        .is_some_and(|s| s.eq_ignore_ascii_case("localhost/"))
+    {
+        Some(&rest[9..])
+    } else {
+        Some(rest)
+    }
+}
+
+/// Build a `file://` URL for opening a local filesystem path externally.
+pub fn file_url_for_path(path: &str) -> String {
+    if let Ok(url) = url::Url::from_file_path(path) {
+        return url.into();
+    }
+    let normalized = if windows_path(path) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let encoded = normalized
+        .replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('#', "%23")
+        .replace('?', "%3F");
+    if starts_with_drive(&encoded) {
+        format!("file:///{encoded}")
+    } else {
+        format!("file://{encoded}")
+    }
+}
+
 fn windows_path(path: &str) -> bool {
     (starts_with_drive(path) && matches!(path.as_bytes().get(2), Some(b'\\' | b'/')))
         || path.starts_with("\\\\")
@@ -327,5 +381,45 @@ mod tests {
         assert_eq!(dirs_touched_by_create("/repo", "src/"), ["/repo"]);
         assert_eq!(dirs_touched_by_move("/r/a/x", "/r/a/y"), ["/r/a"]);
         assert_eq!(dirs_touched_by_move("/r/a/x", "/r/b/x"), ["/r/a", "/r/b"]);
+    }
+
+    #[test]
+    fn file_url_helpers_normalize_windows_drive_urls() {
+        assert_eq!(
+            strip_file_url_prefix("file:///C:/Users/me/file.md"),
+            Some("/C:/Users/me/file.md")
+        );
+        assert_eq!(
+            strip_file_url_prefix("FILE://LOCALHOST/C:/Users/me/file.md"),
+            Some("/C:/Users/me/file.md")
+        );
+        assert_eq!(strip_file_url_prefix("https://example.com"), None);
+        assert_eq!(strip_file_url_prefix("abcdefé"), None);
+        assert_eq!(
+            strip_file_url_prefix("file:///12345678é"),
+            Some("/12345678é")
+        );
+
+        assert_eq!(
+            strip_windows_url_leading_slash("/C:/Users/me/file.md"),
+            "C:/Users/me/file.md"
+        );
+        assert_eq!(
+            strip_windows_url_leading_slash("/c:\\Users\\me\\file.md"),
+            "c:\\Users\\me\\file.md"
+        );
+        assert_eq!(
+            strip_windows_url_leading_slash("//server/share/file.md"),
+            "//server/share/file.md"
+        );
+        assert_eq!(
+            strip_windows_url_leading_slash("/Users/me/file.md"),
+            "/Users/me/file.md"
+        );
+
+        assert_eq!(
+            file_url_for_path("C:\\Users\\me\\my file#1.md"),
+            "file:///C:/Users/me/my%20file%231.md"
+        );
     }
 }

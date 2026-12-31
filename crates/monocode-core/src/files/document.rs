@@ -99,11 +99,16 @@ pub fn resolve_path(path: &Path, cwd: &Path) -> PathBuf {
             return PathBuf::from(crate::remote::remote_path(&remote.environment_id, &host));
         }
     }
-    let path = expand_home(path);
+    let normalized = path
+        .to_str()
+        .map(super::strip_windows_url_leading_slash)
+        .map(Path::new)
+        .unwrap_or(path);
+    let path = expand_home(normalized);
     let path = if path.is_absolute() {
         path
     } else {
-        cwd.join(path)
+        expand_home(cwd).join(path)
     };
     let mut clean = PathBuf::new();
     for component in path.components() {
@@ -424,6 +429,14 @@ mod tests {
         assert_eq!(
             resolve_path(Path::new("remote://other/code/file.rs"), cwd),
             Path::new("remote://other/code/file.rs")
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            resolve_path(
+                Path::new("/C:/Users/me/.agents/skills/voice/SKILL.md"),
+                Path::new("C:\\Users\\me\\repo"),
+            ),
+            Path::new("C:\\Users\\me\\.agents\\skills\\voice\\SKILL.md")
         );
         assert!(matches!(
             document_from_bytes(cwd, vec![b'a'; 1024 * 1024 + 1], 1024 * 1024).unwrap(),
