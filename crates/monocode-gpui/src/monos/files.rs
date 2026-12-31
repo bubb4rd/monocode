@@ -342,6 +342,7 @@ impl Monos {
         self.work_items.remove(id);
         if self.active.as_deref() == Some(id) {
             self.active = None;
+            self.forget_readers();
         }
         self.save(cx);
     }

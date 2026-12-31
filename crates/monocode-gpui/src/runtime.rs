@@ -19,11 +19,14 @@ mod handoff;
 mod handoff_tests;
 mod persistence;
 pub(crate) mod remote;
+#[cfg(all(test, unix))]
+mod save_tests;
 mod visual_discovery;
 #[cfg(all(test, unix))]
 mod visual_tests;
 use persistence::PendingSave;
 pub(crate) type Database = Arc<Mutex<Store>>;
+pub(crate) use persistence::{recover_kept, show_kept};
 struct TurnInput {
     summary: Session,
     prompt: String,
@@ -47,6 +50,7 @@ pub(crate) struct Update {
     pub(crate) provider_turn_id: Option<String>,
     pub(crate) turn_ready: bool,
     pub(crate) follow_up_delivered: Vec<String>,
+    pub(crate) follow_up_refused: Vec<String>,
     pub(crate) follow_up_errors: Vec<(String, String)>,
     pub(crate) delivered: Option<String>,
     pub(crate) start: usize,
@@ -68,6 +72,11 @@ pub(crate) struct Update {
     pub(crate) questions_resolved: Vec<String>,
     pub(crate) handoff: Option<Option<monocode_core::agent::Handoff>>,
     pub(crate) status: String,
+    /// Clean local completion accounts for every steer written to the provider.
+    pub(crate) steers_settled: bool,
+    /// The turn succeeded, but its rows wait for a later save (see
+    /// `persistence::Unsaved`); a retry must not run it again.
+    pub(crate) kept_unsaved: bool,
     pub(crate) finished: bool,
 }
 fn publish(
@@ -180,6 +189,13 @@ fn run_turn_using(
                 "This provider account was removed. Choose another account to continue.".into(),
             );
         }
+        // A turn that couldn't be saved must land before this one starts from
+        // the history without it, and writes over its rows.
+        persistence::save_kept(&store, summary.id).map_err(|error| {
+            format!(
+                "This conversation's last reply isn't saved yet: {error}. Free some disk space, then try again."
+            )
+        })?;
         transcript = locked(&store)?.load(summary.id)?;
         history_loaded = true;
         turn_start = transcript.rows.len();
@@ -250,6 +266,7 @@ fn run_turn_using(
                 provider_turn_id: None,
                 turn_ready: false,
                 follow_up_delivered: Vec::new(),
+                follow_up_refused: Vec::new(),
                 follow_up_errors: Vec::new(),
                 delivered: settings.mono_message_id.clone(),
                 start,
@@ -276,6 +293,8 @@ fn run_turn_using(
                     "Connecting…"
                 }
                 .into(),
+                steers_settled: false,
+                kept_unsaved: false,
                 finished: false,
             },
         )?;
@@ -305,6 +324,7 @@ fn run_turn_using(
                     provider_turn_id: None,
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
+                    follow_up_refused: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transcript.rows.len(),
@@ -324,6 +344,8 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: None,
                     status: "Connecting…".into(),
+                    steers_settled: false,
+                    kept_unsaved: false,
                     finished: false,
                 },
             )?;
@@ -353,6 +375,7 @@ fn run_turn_using(
                     provider_turn_id: None,
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
+                    follow_up_refused: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -372,6 +395,8 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: None,
                     status: "Preparing handoff…".into(),
+                    steers_settled: false,
+                    kept_unsaved: false,
                     finished: false,
                 },
             )?;
@@ -413,6 +438,7 @@ fn run_turn_using(
                     provider_turn_id: None,
                     turn_ready: false,
                     follow_up_delivered: Vec::new(),
+                    follow_up_refused: Vec::new(),
                     follow_up_errors: Vec::new(),
                     delivered: None,
                     start: transfer_row,
@@ -432,6 +458,8 @@ fn run_turn_using(
                     questions_resolved: Vec::new(),
                     handoff: Some(Some(prepared)),
                     status: "Connecting…".into(),
+                    steers_settled: false,
+                    kept_unsaved: false,
                     finished: false,
                 },
             )?;
@@ -640,6 +668,7 @@ fn run_turn_using(
                 let mut handoff = None;
                 let mut turn_ready = false;
                 let mut follow_up_delivered = Vec::new();
+                let mut follow_up_refused = Vec::new();
                 let mut follow_up_errors = Vec::new();
                 let mut boundary = false;
                 let mut commands = None;
@@ -705,6 +734,7 @@ fn run_turn_using(
                             accepted_messages.push(message.id.clone());
                             follow_up_delivered.push(message.id);
                         }
+                        Event::FollowUpRefused { id, .. } => follow_up_refused.push(id),
                         Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
                         Event::BeginAssistant => {
                             if transcript
@@ -880,51 +910,72 @@ fn run_turn_using(
                     boundary = true;
                 }
                 let now = std::time::Instant::now();
-                let publication_result = (|| {
-                    if pending.due(boundary, now) {
-                        pending.flush(&store, summary.id, &transcript, &context, now)?;
+                let saved = if pending.due(boundary, now) {
+                    pending.flush(&store, summary.id, &transcript, &context, now)
+                } else {
+                    Ok(())
+                };
+                // A save that fails on a busy database keeps its rows, and a
+                // later save writes them. The turn goes on, because the end of
+                // the turn stops the agent's commands. Example: the desktop
+                // app holds the database for longer than the busy timeout,
+                // and the agent's test run continues. Another failed save
+                // ends the turn.
+                if let Err(error) = &saved {
+                    if !persistence::busy(error) {
+                        for publication in publications {
+                            let _ = publication.reply.send(Err(error.clone()));
+                        }
+                        return Err(error.clone());
                     }
-                    publish(
-                        &tx,
-                        &cancel,
-                        Update {
-                            worktree_cwd: None,
-                            commands,
-                            provider_turn_id,
-                            turn_ready,
-                            follow_up_delivered,
-                            follow_up_errors,
-                            delivered: None,
-                            start,
-                            rows: transcript.rows[start..].to_vec(),
-                            provider_id: changed_id,
-                            model,
-                            config_model,
-                            config_settings,
-                            title: None,
-                            context: context_changed.then_some(context),
-                            metrics,
-                            usage_limit: None,
-                            background,
-                            approvals,
-                            approvals_resolved,
-                            questions,
-                            questions_resolved,
-                            handoff,
-                            status,
-                            finished: false,
-                        },
-                    )
-                })();
+                    log::warn!(
+                        "Session {}: a save failed, and the next save tries again: {error}",
+                        summary.id
+                    );
+                }
+                let published = publish(
+                    &tx,
+                    &cancel,
+                    Update {
+                        worktree_cwd: None,
+                        commands,
+                        provider_turn_id,
+                        turn_ready,
+                        follow_up_delivered,
+                        follow_up_refused,
+                        follow_up_errors,
+                        delivered: None,
+                        start,
+                        rows: transcript.rows[start..].to_vec(),
+                        provider_id: changed_id,
+                        model,
+                        config_model,
+                        config_settings,
+                        title: None,
+                        context: context_changed.then_some(context),
+                        metrics,
+                        usage_limit: None,
+                        background,
+                        approvals,
+                        approvals_resolved,
+                        questions,
+                        questions_resolved,
+                        handoff,
+                        status,
+                        steers_settled: false,
+                        kept_unsaved: false,
+                        finished: false,
+                    },
+                );
                 // A tool succeeds only after both durable storage and the live
                 // transcript update have accepted the visual.
                 for publication in publications {
-                    let result = publication_result.as_ref().map(|_| {
+                    let result = saved.clone().and(published.clone()).map(|()| {
                         serde_json::json!({"id":publication.document.id,"title":publication.document.title,"saved":true})
-                    }).map_err(Clone::clone);
+                    });
                     let _ = publication.reply.send(result);
                 }
-                publication_result
+                published
             })
         });
         if result.is_ok()
@@ -946,6 +997,7 @@ fn run_turn_using(
     })();
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
+    let steers_settled = result.is_ok() && !cancelled;
     let handoff = prepared_handoff.map(|mut ready| {
         if handoff_accepted {
             None
@@ -1014,6 +1066,21 @@ fn run_turn_using(
             store.finish_turn(&session, cwd, id)
         });
     }
+    // Rows the store refused stay in memory and in a journal until a later
+    // save succeeds; the UI already shows them.
+    let keep_turn = |transcript: &Transcript| {
+        let unsaved = persistence::Unsaved {
+            session: summary.id,
+            start: turn_start,
+            rows: transcript.rows[turn_start..].to_vec(),
+        };
+        if persistence::keep(&store, unsaved) {
+            "The reply is kept and saves once there's room"
+        } else {
+            "The reply is kept until Monocode quits and saves once there's room"
+        }
+    };
+    let mut kept_unsaved = false;
     let (start, rows, mut status) = if !history_loaded {
         // A rejected preflight has no row baseline. Writing an error at row 0
         // would replace a real conversation's first saved message.
@@ -1042,7 +1109,10 @@ fn run_turn_using(
             std::time::Instant::now(),
         ) {
             Ok(()) => error,
-            Err(storage) => format!("{error} · Saving failed: {storage}"),
+            Err(storage) => format!(
+                "{error} · Saving failed: {storage} · {}",
+                keep_turn(&transcript)
+            ),
         };
         (start, transcript.rows[start..].to_vec(), error)
     } else {
@@ -1058,7 +1128,10 @@ fn run_turn_using(
                 std::time::Instant::now(),
             )
             .map(|_| "Ready".into())
-            .unwrap_or_else(|error| format!("Saving failed: {error}"));
+            .unwrap_or_else(|error| {
+                kept_unsaved = true;
+                format!("Saving failed: {error} · {}", keep_turn(&transcript))
+            });
         (final_start, transcript.rows[final_start..].to_vec(), status)
     };
     // Settle provenance in storage before notifying the view, including when
@@ -1086,6 +1159,7 @@ fn run_turn_using(
         provider_turn_id: None,
         turn_ready: false,
         follow_up_delivered: accepted_messages,
+        follow_up_refused: Vec::new(),
         follow_up_errors: Vec::new(),
         delivered: initial_delivery,
         start,
@@ -1104,7 +1178,9 @@ fn run_turn_using(
         questions: Vec::new(),
         questions_resolved: Vec::new(),
         handoff,
+        steers_settled: steers_settled && status == "Ready",
         status,
+        kept_unsaved,
         finished: true,
     });
 }

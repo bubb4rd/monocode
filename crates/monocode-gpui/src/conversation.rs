@@ -8,6 +8,7 @@ mod commands;
 pub(crate) mod composer_features;
 mod composer_shelf;
 mod edit_last_turn;
+mod find;
 mod follow_up;
 pub(crate) mod git_actions;
 mod history;
@@ -45,8 +46,11 @@ use gpui::{
 pub(crate) use mobile::{
     Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
+#[cfg(test)]
+pub(crate) use mono::QUEUE_ERROR_LIMIT as MONO_QUEUE_ERROR_LIMIT;
 pub(crate) use mono::QueueChanged as MonoQueueChanged;
 pub(crate) use mono::Submitted as MonoSubmitted;
+pub(crate) use mono::short_error as mono_short_error;
 use monocode_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
     catalog::{self, Model},
@@ -173,8 +177,12 @@ pub(crate) struct Conversation {
     history_unloaded: bool,
     history_actions: std::collections::VecDeque<history::HistoryAction>,
     pending_search: Option<(usize, String)>,
+    find: find::State,
+    _find_observation: Subscription,
     loading: bool,
     pub(crate) busy: bool,
+    /// The last turn succeeded but waits for a later save; see `runtime::Update`.
+    pub(crate) reply_kept_unsaved: bool,
     /// The UI is idle; serialize the next launch behind the worker's last save.
     stopping: bool,
     notification_cancelled: bool,
@@ -259,6 +267,37 @@ impl Drop for Conversation {
     }
 }
 impl Conversation {
+    pub(crate) fn bind(cx: &mut gpui::App) {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.bind_keys([
+            gpui::KeyBinding::new(
+                &format!("{modifier}-f"),
+                crate::file_editor::Find,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new("f3", crate::file_editor::FindNext, Some("Session")),
+            gpui::KeyBinding::new(
+                "shift-f3",
+                crate::file_editor::FindPrevious,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-g"),
+                crate::file_editor::FindNext,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new(
+                &format!("{modifier}-shift-g"),
+                crate::file_editor::FindPrevious,
+                Some("Session"),
+            ),
+            gpui::KeyBinding::new("escape", crate::file_editor::DismissSearch, Some("Session")),
+        ]);
+    }
     /// Seed workspace metadata before an unloaded blank can render or submit.
     /// Loaded/running conversations keep their current agent settings.
     pub(crate) fn restore_worktree(
@@ -323,6 +362,11 @@ impl Conversation {
     }
     pub(crate) fn needs_approval(&self) -> bool {
         !self.approvals.is_empty() || !self.questions.is_empty()
+    }
+    #[cfg(test)]
+    pub(crate) fn push_approval_for_test(&mut self, approval: Approval, cx: &mut Context<Self>) {
+        self.approvals.push_back(approval);
+        cx.notify();
     }
     pub(crate) fn responding(&self) -> bool {
         self.busy && !self.stopping
@@ -550,6 +594,7 @@ impl Conversation {
             view.file_link_base = Some(summary.cwd.clone());
             view
         });
+        let find_observation = cx.observe(&transcript, |this, _, cx| this.pump_find(cx));
         let activity_state = cx.subscribe(
             &transcript,
             |_, _, _: &crate::transcript::ActivityStateChanged, cx| {
@@ -589,6 +634,7 @@ impl Conversation {
             })
         });
         perf_prompt(cx);
+        let find = find::State::new(cx);
         Self {
             editing_last_turn: Default::default(),
             btw: None,
@@ -631,8 +677,11 @@ impl Conversation {
             history_unloaded: false,
             history_actions: Default::default(),
             pending_search: None,
+            find,
+            _find_observation: find_observation,
             loading: false,
             busy: false,
+            reply_kept_unsaved: false,
             stopping: false,
             notification_cancelled: false,
             draft_hint: false,
@@ -741,7 +790,9 @@ impl Conversation {
             (
                 locked(&store)
                     .and_then(|s| {
-                        let history = s.load(id)?;
+                        let mut history = s.load(id)?;
+                        // A reply still waiting for disk space shows meanwhile.
+                        crate::runtime::show_kept(&store, id, &mut history.rows);
                         let edits = if mono {
                             Vec::new()
                         } else {
@@ -1268,6 +1319,7 @@ impl Conversation {
                             && (update.turn_ready
                                 || update.delivered.is_some()
                                 || !update.follow_up_delivered.is_empty()
+                                || !update.follow_up_refused.is_empty()
                                 || !update.follow_up_errors.is_empty());
                         this.transcript.update(cx, |v, cx| {
                             v.patch(update.start, update.rows, cx);
@@ -1336,6 +1388,9 @@ impl Conversation {
                                 this.follow_up_delivered(&id, cx);
                             }
                         }
+                        for id in update.follow_up_refused {
+                            this.follow_up_refused(&id, cx);
+                        }
                         for (id, error) in update.follow_up_errors {
                             if this.settings.mono.is_some() {
                                 this.mono_message_failed(id, error);
@@ -1352,6 +1407,9 @@ impl Conversation {
                         }
                         if !stopping || finished {
                             this.status = update.status;
+                        }
+                        if finished {
+                            this.reply_kept_unsaved = update.kept_unsaved;
                         }
                         if let Some(tasks) = update.background.filter(|_| !stopping) {
                             this.set_background(tasks, cx);
@@ -1467,13 +1525,11 @@ impl Conversation {
                                     this.save_follow_ups(cx);
                                 }
                             }
-                            if let Some(id) = this.follow_ups.sending.clone() {
-                                this.fail_follow_up(
-                                    &id,
-                                    "The turn ended before this message was accepted".into(),
-                                    cx,
-                                );
-                            }
+                            this.finish_pending_follow_up(
+                                kind,
+                                update.steers_settled && !stopping,
+                                cx,
+                            );
                             if this.status != "Ready" && !this.follow_ups.state.messages.is_empty()
                             {
                                 this.follow_ups.state.paused = true;
@@ -1935,6 +1991,29 @@ impl Conversation {
         }
         let kind = Kind::from_id(&self.summary.provider);
         self.attach_account(cx);
+        if self.is_remote()
+            && let Some((cached, false)) =
+                monocode_core::catalog::cached_full_remote_catalog(&self.summary.cwd)
+            && cached.providers.contains(&kind)
+            && !cached.errors.contains_key(&kind)
+            && let Some(models) = cached.models.get(&kind).filter(|m| !m.is_empty())
+        {
+            self.catalog_epoch += 1;
+            self.catalog = models.clone();
+            if self.model.is_none() {
+                self.model = self
+                    .catalog
+                    .iter()
+                    .find(|model| model.default)
+                    .or_else(|| self.catalog.first())
+                    .map(|model| model.id.clone());
+                self.settings.model = self.model.clone();
+                self.save_settings(cx);
+            }
+            cx.emit(SessionChanged);
+            cx.notify();
+            return;
+        }
         self.catalog_epoch += 1;
         let epoch = self.catalog_epoch;
         let account = self.settings.account.clone();
@@ -3848,6 +3927,7 @@ mod composer_motion_tests {
 }
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pump_find(cx);
         if self._input_focus.is_none() {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([
@@ -4003,6 +4083,7 @@ impl Render for Conversation {
             )
             .when_some(self.btw.as_ref(), |d, sheet| d.child(sheet.clone()))
             .children(remote_plan)
+            .children(self.find_panel(cx))
             .into_any()
     }
 }

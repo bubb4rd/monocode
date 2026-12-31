@@ -32,10 +32,40 @@ pub(crate) struct QueueChanged {
 }
 impl EventEmitter<QueueChanged> for Conversation {}
 impl EventEmitter<Submitted> for Conversation {}
+/// The most of a queued message's error the Mono keeps and shows: its first
+/// line, cut to fit. A failure report must never carry a whole reply, nor
+/// grow the queue card past its Retry and Discard buttons.
+pub(crate) const QUEUE_ERROR_LIMIT: usize = 240;
+pub(crate) fn short_error(error: &str) -> String {
+    let line = error
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Failed");
+    if line.chars().count() <= QUEUE_ERROR_LIMIT {
+        line.into()
+    } else {
+        let cut: String = line.chars().take(QUEUE_ERROR_LIMIT - 1).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
 impl Conversation {
     #[cfg(test)]
     pub(crate) fn queue_test_focus(&self, id: &str, index: usize) -> gpui::FocusHandle {
         self.mono_ui.queue_focus[id].0[index].clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_status(&mut self, status: &str) {
+        self.status = status.into();
+    }
+    /// A running turn that takes steered messages on `controls`.
+    #[cfg(test)]
+    pub(crate) fn set_test_steerable(&mut self, controls: std::sync::mpsc::Sender<Control>) {
+        self.summary.provider = "codex".into();
+        self.busy = true;
+        self.controls = Some(controls);
+        self.follow_ups.ready = true;
     }
 
     #[cfg(test)]
@@ -185,7 +215,7 @@ impl Conversation {
             .map(|m| crate::transcript::PendingMessage {
                 id: m.id.clone(),
                 text: m.text.clone().into(),
-                error: m.error.clone(),
+                error: m.error.as_deref().map(short_error),
                 sent_at: m.sent_at,
                 attachments: m.attachments.iter().map(PathBuf::from).collect(),
                 source_card_id: m.source_card_id.clone(),
@@ -194,6 +224,25 @@ impl Conversation {
         self.transcript
             .update(cx, |t, cx| t.set_pending(pending, cx));
     }
+    fn prepare_mono_dispatch(&mut self, id: &str, steer: bool, cx: &mut Context<Self>) -> bool {
+        let prepared =
+            locked(&self.store).and_then(|db| db.prepare_mono_dispatch(self.summary.id, id, steer));
+        match prepared {
+            Ok(true) => return true,
+            Ok(false) => self.mono_message_delivered(id.into(), cx),
+            Err(error) => self.mono_message_failed(id.into(), error),
+        }
+        cx.notify();
+        false
+    }
+
+    pub(super) fn release_mono_steer(&mut self, id: &str) {
+        let result = locked(&self.store).and_then(|db| db.release_mono_steer(self.summary.id, id));
+        if let Err(error) = result {
+            self.mono_message_failed(id.into(), error);
+        }
+    }
+
     pub(crate) fn mono_dispatch(&mut self, message: &Message, cx: &mut Context<Self>) -> bool {
         if self.mono_ui.delivered.contains(&message.id) || (self.busy && message.internal) {
             return false;
@@ -213,6 +262,7 @@ impl Conversation {
             self.stop(cx);
         }
         if self.stopping
+            || self.mono_ui.sending.is_some()
             || !self.loaded
             || self.settings.usage_limit.is_some()
             || self.account_switching
@@ -220,8 +270,7 @@ impl Conversation {
             return false;
         }
         if self.busy {
-            if self.mono_ui.sending.is_some()
-                || !self.follow_ups.ready
+            if !self.follow_ups.ready
                 || !Kind::from_id(&self.summary.provider).can_steer()
                 || self
                     .questions
@@ -240,20 +289,28 @@ impl Conversation {
                 steer: true,
                 ..Default::default()
             };
-            if self.controls.as_ref().is_some_and(|controls| {
-                controls
-                    .send(Control {
-                        id: message.id.clone(),
-                        decision: Decision::Steer(steer),
-                    })
-                    .is_ok()
-            }) {
+            let Some(controls) = self.controls.clone() else {
+                return false;
+            };
+            if !self.prepare_mono_dispatch(&message.id, true, cx) {
+                return false;
+            }
+            if controls
+                .send(Control {
+                    id: message.id.clone(),
+                    decision: Decision::Steer(steer),
+                })
+                .is_ok()
+            {
                 self.mono_ui.sending = Some(message.id.clone());
                 return true;
             }
+            self.release_mono_steer(&message.id);
             return false;
         }
-        self.mono_ui.sending = None;
+        if !self.prepare_mono_dispatch(&message.id, false, cx) {
+            return false;
+        }
         self.settings.mono_message_id = Some(message.id.clone());
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
@@ -272,10 +329,6 @@ impl Conversation {
         self.mono_rows(cx)
             .get(self.mono_ui.sent_from..)
             .unwrap_or_default()
-    }
-    /// `external_outcome`, limited to the rows of the turn just sent.
-    pub(crate) fn mono_outcome(&self, cx: &App) -> (bool, String) {
-        self.outcome_of(self.mono_sent_rows(cx))
     }
     pub(crate) fn mono_patch_card(
         &mut self,
@@ -424,15 +477,16 @@ impl Conversation {
     pub(super) fn mono_message_delivered(&mut self, id: String, cx: &mut Context<Self>) {
         if self.mono_ui.sending.as_ref() == Some(&id) {
             self.mono_ui.sending = None;
+            self.release_mono_steer(&id);
         }
         self.mono_ui.delivered.insert(id);
         self.sync_mono_pending(cx);
     }
-    pub(super) fn mono_message_failed(&mut self, id: String, error: String) {
+    pub(crate) fn mono_message_failed(&mut self, id: String, error: String) {
         if self.mono_ui.sending.as_ref() == Some(&id) {
             self.mono_ui.sending = None;
         }
-        self.mono_ui.failed.push((id, error));
+        self.mono_ui.failed.push((id, short_error(&error)));
     }
     pub(crate) fn mono_take_failures(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.mono_ui.failed)
@@ -783,14 +837,23 @@ impl Conversation {
                                                     .bg(content(0.04))
                                                     .text_size(px(13.))
                                                     .text_color(content(0.6))
-                                                    .child(if message.internal {
-                                                        "Completion update".into()
-                                                    } else {
-                                                        message.text.clone()
-                                                    })
+                                                    // Title and buttons share the first row, so no
+                                                    // length of error can push the buttons away.
+                                                    .child(
+                                                        div()
+                                                            .debug_selector(|| "mono-internal-queue-header".into())
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(div().flex_1().min_w_0().truncate().child(if message.internal {
+                                                                SharedString::from("Completion update")
+                                                            } else {
+                                                                message.text.clone().into()
+                                                            }))
                                                     .when(message.error.is_some(), |d| {
                                                         d.child(
                                                             div()
+                                                                .flex_none()
                                                                 .flex()
                                                                 .gap_2()
                                                                 .child(
@@ -830,15 +893,20 @@ impl Conversation {
                                                                     )),
                                                                 ),
                                                         )
-                                                    })
+                                                    }))
                                                     .child(
                                                         div()
+                                                            .debug_selector(|| "mono-internal-queue-error".into())
                                                             .text_size(px(11.))
+                                                            .line_height(px(16.))
+                                                            .max_h(px(48.))
+                                                            .overflow_hidden()
                                                             .text_color(content(0.4))
                                                             .child(
                                                                 message
                                                                     .error
-                                                                    .clone()
+                                                                    .as_deref()
+                                                                    .map(short_error)
                                                                     .unwrap_or_else(|| {
                                                                         "Pending".into()
                                                                     }),
@@ -865,6 +933,7 @@ impl Conversation {
                             .wrap(composer, card, &focus, window, cx)
                     }),
             )
+            .children(self.find_panel(cx))
             .into_any_element()
     }
 

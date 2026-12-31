@@ -944,6 +944,7 @@ pub(crate) struct TranscriptView {
     work_item_cards: user_links::Cards,
     source: Vec<Row>,
     source_bytes: usize,
+    source_revision: u64,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
     inline_media: media::InlineMediaStore,
@@ -1203,13 +1204,36 @@ impl TranscriptView {
     pub(crate) fn history_complete(&self) -> bool {
         self.history_before.is_none()
     }
+    /// Changes whenever the searchable source changes, including older pages.
+    pub(crate) fn source_revision(&self) -> u64 {
+        self.source_revision
+    }
+    /// Clear conversation-find highlighting without rebuilding the transcript.
+    pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_match = None;
+        self.history_search = None;
+        cx.notify();
+    }
+    pub(crate) fn search_target(&self) -> Option<(usize, String)> {
+        self.search_match.clone()
+    }
     pub(crate) fn document(text: String, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new();
         view.document = true;
         // A document reads from its top. Chat's tail-follow would open it
         // scrolled to the end and keep it pinned there on every rebuild.
         view.list.set_follow_mode(FollowMode::Normal);
-        view.patch(
+        view.set_document_text(text, cx);
+        view.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        view
+    }
+    /// Replace a document's text in place, keeping its scroll position, focus
+    /// and any selection, as a streaming plan does on every delta.
+    pub(crate) fn set_document_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.patch(
             0,
             vec![Row {
                 role: "assistant".into(),
@@ -1219,11 +1243,6 @@ impl TranscriptView {
             }],
             cx,
         );
-        view.list.scroll_to(ListOffset {
-            item_ix: 0,
-            offset_in_item: px(0.),
-        });
-        view
     }
     /// liveAgents.ts's toLiveAgent: the last turn's latest tool or waiting state
     /// (CI watch, timers, background tasks, subagents), when that turn was sent,
@@ -2939,6 +2958,7 @@ impl TranscriptView {
             work_item_cards: Default::default(),
             source: Vec::new(),
             source_bytes: 0,
+            source_revision: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
             inline_media: media::InlineMediaStore::default(),
@@ -3398,6 +3418,7 @@ impl TranscriptView {
             start <= self.source.len(),
             "transcript patches must be contiguous"
         );
+        self.source_revision = self.source_revision.wrapping_add(1);
         let known = self.source.len();
         let mut assistant_text_grew = false;
         let mut non_assistant_arrived = false;
@@ -3599,6 +3620,23 @@ impl TranscriptView {
     }
     /// `rebuild` for a caller that notifies itself.
     fn rebuild_rows(&mut self, start: usize, cx: &mut Context<Self>) {
+        // A selection is row keys and byte offsets. Rebuilt rows can put
+        // different text at those coordinates (an edited body, or a stream
+        // whose next delta reparses the paragraph), so keep the selection,
+        // and its open menu, only while it still reads the same text.
+        let selected = self
+            .selection
+            .has_range()
+            .then(|| self.selected_text())
+            .flatten();
+        self.rebuild_rows_unchecked(start, cx);
+        if let Some(selected) = selected
+            && self.selected_text().as_deref() != Some(selected.as_str())
+        {
+            self.selection.clear();
+        }
+    }
+    fn rebuild_rows_unchecked(&mut self, start: usize, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
             self.rebuild_passes += 1;
@@ -4641,15 +4679,20 @@ impl TranscriptView {
         pinned_answers: &HashMap<usize, usize>,
         replaced_work: Option<std::ops::Range<usize>>,
     ) -> Vec<UiRow> {
-        // Exit rows outlive a source patch, but message ordinals do not.
-        let owners: HashMap<_, _> = self
-            .messages
-            .iter()
-            .enumerate()
-            .map(|(index, message)| (message.start, index))
-            .collect();
+        // Exit rows outlive a source patch, but message ordinals do not. A
+        // row whose message merged into an earlier one exits from that owner,
+        // unless the owner would draw it with another role.
         old.retain_mut(|row| {
-            if let Some(&message) = owners.get(&row.key.0) {
+            let owner = self
+                .messages
+                .partition_point(|m| m.start <= row.key.0)
+                .checked_sub(1)
+                .filter(|&ix| {
+                    self.source
+                        .get(row.key.0)
+                        .is_some_and(|r| r.role == self.messages[ix].role)
+                });
+            if let Some(message) = owner {
                 row.message = message;
                 true
             } else {
@@ -5111,8 +5154,9 @@ impl TranscriptView {
             .child(
                 div()
                     .id(("code-scroll", ix))
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
+                    .when(fence.language != "text", |d| {
+                        d.overflow_x_scroll().restrict_scroll_to_axis()
+                    })
                     .w_full()
                     .py(px(10.))
                     .pr_2()
@@ -5730,7 +5774,10 @@ impl TranscriptView {
                         },
                         self.reveals.get(&message_start).map(|r| &r.fades),
                         self.frame_now,
-                        if reasoning {
+                        // Chat keeps thinking out of selections; a document
+                        // (the activity view) is all reading, so its
+                        // reasoning selects like its code blocks do.
+                        if reasoning && !self.document {
                             None
                         } else {
                             self.text_selection(row.key, message_start, !user && !error, cx)
@@ -5743,6 +5790,10 @@ impl TranscriptView {
                     .when(self.mono, |d| {
                         let key = row.key;
                         d.debug_selector(move || format!("mono-prose-{}-{}", key.0, key.1))
+                    })
+                    .when(self.document, |d| {
+                        let key = row.key;
+                        d.debug_selector(move || format!("document-prose-{}-{}", key.0, key.1))
                     })
                     .w_full()
                     .flex()
@@ -7130,6 +7181,9 @@ mod scroll_tests {
                 continuation.first = false;
                 view.patch(0, vec![row("assistant", "Answer"), continuation], cx);
                 assert_eq!(view.messages.len(), 1);
+                let outgoing = view.rows.iter().find(|r| r.key.0 == 1).unwrap();
+                assert_eq!(outgoing.message, 0);
+                assert!(view.motions.get(&outgoing.key).is_some_and(|m| !m.opening));
             })
             .unwrap();
         cx.refresh().unwrap();

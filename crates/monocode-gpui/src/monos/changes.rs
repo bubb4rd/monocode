@@ -595,6 +595,7 @@ impl Monos {
             .gap(px(1.))
             .px_2()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .border_b_1()
             .border_color(content(0.08))
             .children(projects.into_iter().enumerate().map(|(ix, project)| {

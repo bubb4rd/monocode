@@ -68,6 +68,7 @@ pub(crate) struct OverviewChrome {
 struct RunningHabit {
     mono: String,
     habit: String,
+    claim_id: Option<String>,
     view: Entity<Conversation>,
     started: u64,
     launched: u64,
@@ -75,6 +76,24 @@ struct RunningHabit {
     waiting_since: Option<u64>,
     cards: Vec<serde_json::Value>,
     mailbox: Vec<String>,
+}
+/// How many readers of each kind stay cached; only one is on screen at a time.
+const MAX_READERS: usize = 8;
+/// An open reader with the document incarnation and body it was built from.
+struct Reader<T> {
+    created_at: u64,
+    body: String,
+    view: Entity<T>,
+}
+type Readers<T> = HashMap<String, Reader<T>>;
+/// The activity reader and the turn it shows: which Mono, whose chat, which
+/// turn in that chat, and the rows it was last given.
+struct Activity {
+    mono: String,
+    chat: gpui::EntityId,
+    turn: usize,
+    rows: Vec<monocode_core::transcript::Row>,
+    view: Entity<crate::transcript::TranscriptView>,
 }
 pub(crate) struct Monos {
     #[cfg(all(target_os = "macos", not(test)))]
@@ -140,14 +159,20 @@ pub(crate) struct Monos {
     account_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
-    documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
-    html_documents: HashMap<String, Entity<html::Html>>,
+    /// Open readers, each with the body it was built from. A reader is only
+    /// rebuilt when its own body changes, so background refreshes of a Mono's
+    /// work keep its selection, scroll position and focus.
+    documents: Readers<crate::transcript::TranscriptView>,
+    html_documents: Readers<html::Html>,
     /// Native visuals the Mono published in its chat, opened as documents.
-    visual_documents: HashMap<String, Entity<crate::visuals::VisualView>>,
+    visual_documents: Readers<crate::visuals::VisualView>,
     project_changes: changes::ProjectChanges,
     review: Option<Entity<crate::review::ReviewPane>>,
     work_items: work_items::WorkItems,
-    activity: Option<(String, Entity<crate::transcript::TranscriptView>)>,
+    /// The activity reader, whose turn it shows and the rows it shows. New
+    /// rows of the same turn are patched in, so a live turn keeps the
+    /// reader's selection.
+    activity: Option<Activity>,
     activity_turn: Option<usize>,
     rail_ids: Vec<String>,
     running: HashMap<i64, RunningHabit>,
@@ -164,8 +189,12 @@ pub(crate) struct Monos {
     rail_bounds: HashMap<String, AnchorSlot>,
     skip_click: bool,
     floating: Vec<gpui::AnyWindowHandle>,
+    forwarding_links: bool,
     scheduling: bool,
     persisted_messages: HashSet<String>,
+    /// Failed messages the user retried: each waits for the running turn to
+    /// finish and goes out as its own turn, never steered into a newer one.
+    retried: HashSet<String>,
     failed_reports: HashSet<String>,
     inflight: HashMap<String, Message>,
     card_refresh: HashMap<String, u64>,
@@ -270,8 +299,8 @@ impl Monos {
         }
     }
     pub(crate) fn hide_html(&self, cx: &App) {
-        for view in self.html_documents.values() {
-            view.read(cx).hide();
+        for reader in self.html_documents.values() {
+            reader.view.read(cx).hide();
         }
     }
     pub(crate) fn sidebar_preferences(
@@ -304,7 +333,7 @@ impl Monos {
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (roster, root, roster_error) = match locked(&store) {
+        let (mut roster, root, roster_error) = match locked(&store) {
             Ok(db) => match Roster::load(&db) {
                 Ok(roster) => (roster, mono::root(&db), None),
                 Err(error) => (Roster::default(), mono::root(&db), Some(error)),
@@ -323,6 +352,12 @@ impl Monos {
                 Err(_) => (None, None),
             }
         };
+        // An older build saved whole replies and provider errors here.
+        for message in roster.monos.iter_mut().flat_map(|m| m.outbox.iter_mut()) {
+            if let Some(error) = &mut message.error {
+                *error = crate::conversation::mono_short_error(error);
+            }
+        }
         let persisted_messages = roster
             .monos
             .iter()
@@ -409,8 +444,10 @@ impl Monos {
             rail_bounds: HashMap::new(),
             skip_click: false,
             floating: Vec::new(),
+            forwarding_links: false,
             scheduling: false,
             persisted_messages,
+            retried: HashSet::new(),
             failed_reports: HashSet::new(),
             inflight: HashMap::new(),
             card_refresh: HashMap::new(),
@@ -712,6 +749,9 @@ impl Monos {
         cx.notify();
     }
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.save_roster(None, cx);
+    }
+    fn save_roster(&mut self, discarded: Option<(i64, String)>, cx: &mut Context<Self>) {
         let roster = self.roster.clone();
         let store = self.store.clone();
         let queued = roster
@@ -731,7 +771,12 @@ impl Monos {
             }
             let work = cx.background_executor().spawn(async move {
                 let db = locked(&store)?;
-                roster.save(&db)
+                roster.save(&db)?;
+                // Until the discard is durable, recovery still needs this hold.
+                if let Some((session, message)) = discarded {
+                    db.release_mono_steer(session, &message)?;
+                }
+                Ok::<_, String>(())
             });
             let result = work.await;
             let _ = this.update(cx, |this, cx| match result {
@@ -980,14 +1025,29 @@ impl Monos {
     }
     /// Retry clears a queued message's error; discard drops it.
     fn queue_changed(&mut self, source: &str, id: &str, remove: bool, cx: &mut Context<Self>) {
+        let mut discarded = None;
         if let Some(mono) = self.roster.get_mut(source) {
             if remove {
+                let before = mono.outbox.len();
                 mono.outbox.retain(|m| m.id != id);
+                if mono.outbox.len() != before {
+                    discarded = mono.session_id.map(|session| (session, id.to_owned()));
+                }
+                self.retried.remove(id);
             } else if let Some(message) = mono.outbox.iter_mut().find(|m| m.id == id) {
+                if let Some(session) = mono.session_id
+                    && let Err(error) =
+                        locked(&self.store).and_then(|db| db.release_mono_steer(session, id))
+                {
+                    self.error = Some(error);
+                    self.changed(cx);
+                    return;
+                }
                 message.error = None;
+                self.retried.insert(id.into());
             }
         }
-        self.save(cx);
+        self.save_roster(discarded, cx);
         self.configure_chat(source, cx);
     }
     fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1134,16 +1194,25 @@ impl Monos {
             return;
         };
         let busy = view.read(cx).busy;
+        // A failed message waits for Retry or Discard; the messages behind it
+        // still go out in order. A sendable message that isn't saved yet
+        // holds the rest back, so nothing overtakes it.
         let Some(message) = self
             .roster
             .get(id)
-            .and_then(|m| m.outbox.iter().find(|message| !busy || !message.internal))
+            .and_then(|m| {
+                m.outbox.iter().find(|message| {
+                    message.error.is_none()
+                        && (!busy || !(message.internal || self.retried.contains(&message.id)))
+                })
+            })
             .cloned()
-            .filter(|m| m.error.is_none() && self.persisted_messages.contains(&m.id))
+            .filter(|m| self.persisted_messages.contains(&m.id))
         else {
             return;
         };
         if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
+            self.retried.remove(&message.id);
             self.inflight.insert(id.into(), message);
         }
     }
@@ -1173,8 +1242,20 @@ impl Monos {
         if finished {
             if let Some(mut sent) = self.inflight.remove(id) {
                 let peer_request_id = sent.peer_request_id.clone();
-                let (ok, status) = self.chats[id].read(cx).mono_outcome(cx);
-                if !ok && !status.starts_with("Stopped") {
+                // The reply is already in this chat's transcript; the queue
+                // card only needs the reason the turn failed.
+                let (ok, status, reply_kept_unsaved) = {
+                    let chat = self.chats[id].read(cx);
+                    let (ok, status) = chat.external_status();
+                    (
+                        ok,
+                        crate::conversation::mono_short_error(&status),
+                        chat.reply_kept_unsaved,
+                    )
+                };
+                // A turn that ran and only waits for room to save is done:
+                // Retry would run its prompt again.
+                if !ok && !reply_kept_unsaved && !status.starts_with("Stopped") {
                     if let Some(mono) = self.roster.get_mut(id) {
                         if let Some(queued) = mono.outbox.iter_mut().find(|m| m.id == sent.id) {
                             queued.error = Some(status.clone());
@@ -1236,6 +1317,8 @@ impl Monos {
             self.files = None;
             self.habits.clear();
             self.activity_turn = None;
+            // Readers belong to the Mono they were opened in.
+            self.forget_readers();
             self.memory_adding = false;
             self.memory_edit = None;
             self.settings = None;

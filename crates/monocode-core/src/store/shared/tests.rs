@@ -641,6 +641,31 @@ fn concurrent_desktop_changes_are_never_overwritten() {
 }
 
 #[test]
+fn a_save_waits_while_another_connection_writes() {
+    // A turn streams its reply. At the same time, another connection writes
+    // to the shared database. The turn's save waits for that write, and then
+    // it writes the reply. A save that reads first and writes after it fails
+    // at once with "database is locked".
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monocode.db");
+    let mut store = Store::open_monocode(&path).unwrap();
+    let (id, _) = saved(
+        &store,
+        json!([{"id":"u","role":"user","text":"Run the tests"}]),
+    );
+    let mut t = store.load(id).unwrap();
+    let from = t.begin("assistant");
+    t.append("The tests pass.");
+    let started = Instant::now();
+    let writer = crate::store::other_writer::hold_write_lock(&path, Duration::from_millis(300));
+    store.write_rows(id, from, &t.rows[from..]).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    writer.join().unwrap();
+    assert_eq!(store.load(id).unwrap().rows[from].text, "The tests pass.");
+}
+
+#[test]
 fn configuring_the_same_provider_preserves_its_resume_id() {
     let store = Store::open_monocode(Path::new(":memory:")).unwrap();
     let (id, _) = saved(&store, json!([]));
@@ -660,6 +685,36 @@ fn configuring_the_same_provider_preserves_its_resume_id() {
     store.change_provider(id, "claude").unwrap();
     assert_eq!(store.sessions().unwrap()[0].provider, "claude");
     assert!(store.sessions().unwrap()[0].provider_id.is_none());
+}
+
+#[test]
+fn deferred_steer_is_visible_to_an_already_open_queue_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monocode.db");
+    let writer = Store::open_monocode(&path).unwrap();
+    let (id, _) = saved(&writer, json!([]));
+    let mut state = writer.follow_ups(id).unwrap();
+    for id in ["B", "C"] {
+        state.messages.push(crate::follow_up::Message {
+            id: id.into(),
+            ..Default::default()
+        });
+    }
+    writer.save_follow_ups(id, &state).unwrap();
+    let reader = Store::open_monocode(&path).unwrap();
+    let reader_id = reader.sessions().unwrap()[0].id;
+    assert!(!reader.follow_ups(reader_id).unwrap().messages[0].deferred);
+    state.messages[0].deferred = true;
+    state.revision += 1;
+    writer.save_follow_ups(id, &state).unwrap();
+    let messages = reader.follow_ups(reader_id).unwrap().messages;
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| (m.id.as_str(), m.deferred))
+            .collect::<Vec<_>>(),
+        [("B", true), ("C", false)]
+    );
 }
 
 #[test]

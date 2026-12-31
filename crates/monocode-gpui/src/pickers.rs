@@ -1,11 +1,13 @@
 // The pickers that open as flyouts beside a menu row: ModelPicker.tsx's
 // ModelFlyout and SearchableProjectPicker.tsx's ProjectPickerPopover. Each
 // owns a search field; arrows and Enter in it move and pick in the list.
+mod local;
 use crate::{input, theme::*, workspace::project_name};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
+use local::LocalPicker;
 use monocode_core::catalog::{self, Model};
 use monocode_core::provider::{self, Kind};
 
@@ -35,438 +37,6 @@ fn favorite_label(starred: bool, name: &str) -> String {
         format!("Add {name} to favorites")
     }
 }
-#[cfg(test)]
-mod model_label_tests {
-    use super::*;
-
-    #[gpui::test]
-    fn remote_model_availability_comes_from_the_host(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            let list = cx.new(|cx| {
-                ModelList::new_for(
-                    Kind::Codex,
-                    None,
-                    "remote://env/home/code",
-                    Default::default(),
-                    cx,
-                )
-                .hide_providers(vec!["claude".into()])
-            });
-            list.update(cx, |list, cx| {
-                list.remote_providers = Some(vec![Kind::Claude]);
-                list.missing = vec![Kind::Codex];
-                list.tab = ModelTab::Harness(Kind::Claude);
-                assert!(list.hidden.is_empty());
-                assert!(list.enabled(Kind::Claude));
-                assert!(!list.enabled(Kind::Codex));
-                assert!(!list.enabled(Kind::Cursor));
-                // Until its host catalog arrives, no local Claude aliases
-                // are advertised as available remote models.
-                let entries = list.entries(cx);
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].id, None);
-            });
-        });
-    }
-
-    #[test]
-    fn account_metadata_never_becomes_a_model_label() {
-        for id in [
-            "account-de37caea9106642f26b59835a2e9aa4f",
-            "fixture-account-de37caea-9106-642f-26b5-9835a2e9aa4f",
-        ] {
-            let label = format!("{id} model");
-            assert_eq!(model_name(Kind::Codex, Some(id)).as_ref(), "Codex");
-            assert_eq!(
-                model_display_name(Kind::Codex, id, &label).as_ref(),
-                "Codex"
-            );
-            assert_eq!(
-                model_display_name(Kind::Codex, "gpt-6.1-sol", &label).as_ref(),
-                "GPT-6.1 Sol"
-            );
-        }
-        assert_eq!(
-            model_display_name(Kind::Codex, "custom-model", "My custom model").as_ref(),
-            "My custom model"
-        );
-        assert_eq!(
-            model_name(Kind::Codex, Some("custom-model")).as_ref(),
-            "custom-model"
-        );
-    }
-
-    #[gpui::test]
-    fn remembered_favorites_and_recents_keep_provider_identity_and_busy_rules(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            let prefs = crate::settings::Preferences {
-                model_picker_tab: Some("favorites".into()),
-                favorite_models: vec![
-                    crate::settings::ModelChoice {
-                        provider: "codex".into(),
-                        model: Some("gpt-saved".into()),
-                    },
-                    crate::settings::ModelChoice {
-                        provider: "claude".into(),
-                        model: Some("opus".into()),
-                    },
-                ],
-                recent_models: vec![crate::settings::ModelChoice {
-                    provider: "codex".into(),
-                    model: Some("gpt-recent".into()),
-                }],
-                ..Default::default()
-            };
-            cx.set_global(prefs);
-            let list = cx.new(|cx| {
-                ModelList::new_for(
-                    Kind::Codex,
-                    Some("gpt-saved".into()),
-                    "/work",
-                    Default::default(),
-                    cx,
-                )
-                .allow_provider_switch(false)
-            });
-            let favorites = list.read(cx).entries(cx);
-            assert_eq!(favorites.len(), 2);
-            assert_eq!(favorites[0].kind, Kind::Codex);
-            assert!(favorites[0].enabled);
-            assert_eq!(favorites[1].kind, Kind::Claude);
-            assert!(!favorites[1].enabled);
-            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Codex));
-            let rows = list.read(cx).entries(cx);
-            assert_eq!(rows[1].id.as_deref(), Some("gpt-recent"));
-            assert_eq!(rows[2].id.as_deref(), Some("gpt-saved"));
-            assert_eq!(list.read(cx).current_index(cx), 2);
-        });
-    }
-
-    type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
-
-    /// A rendered picker over `project`, with `models` as `kind`'s live catalog.
-    fn rendered_picker(
-        cx: &mut gpui::TestAppContext,
-        kind: Kind,
-        project: &str,
-        models: &[&str],
-    ) -> (gpui::WindowHandle<ModelList>, Picks, Subscription) {
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| ModelList::new_for(kind, None, project, Default::default(), cx))
-            })
-            .unwrap()
-        });
-        let picks = Picks::default();
-        let output = picks.clone();
-        let events = window
-            .update(cx, |list, _, cx| {
-                list.catalogs = vec![(
-                    kind,
-                    models
-                        .iter()
-                        .map(|id| Model {
-                            id: (*id).into(),
-                            name: (*id).into(),
-                            alias_target: None,
-                            efforts: Vec::new(),
-                            default_effort: None,
-                            fast: false,
-                            thinking: false,
-                            default: false,
-                            tiers: Vec::new(),
-                            controls: Vec::new(),
-                        })
-                        .collect(),
-                )];
-                list.remote_providers = list.remote_project.is_some().then(|| vec![kind]);
-                cx.notify();
-                cx.subscribe(&cx.entity(), move |_, _, picked: &ModelPicked, _| {
-                    output.borrow_mut().push((picked.0.id(), picked.1.clone()))
-                })
-            })
-            .unwrap();
-        (window, picks, events)
-    }
-    #[gpui::test]
-    fn local_labels_search_and_pick_the_original_server(cx: &mut gpui::TestAppContext) {
-        let ids = [
-            "local-office-tail123-ts-net/qwen3:14b",
-            "local-home-tail123-ts-net/qwen3:14b",
-        ];
-        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "", &ids);
-        window
-            .update(cx, |list, _, cx| {
-                let rows = list.entries(cx);
-                assert_eq!(rows[1].name, "Qwen 3 14B");
-                assert_eq!(rows[1].name, rows[2].name);
-                assert!(rows[1].matches("qwen 3"));
-                assert!(rows[1].matches("qwen3:14b"));
-                assert_eq!(source(Kind::Omp, ids[0]).as_deref(), Some("office"));
-                assert_eq!(source(Kind::Omp, ids[1]).as_deref(), Some("home"));
-                list.search.update(cx, |input, cx| {
-                    input.set_text("home.tail123.ts.net".into(), cx)
-                });
-                assert_eq!(list.entries(cx).len(), 1);
-                list.pick(0, cx);
-            })
-            .unwrap();
-        assert_eq!(*picks.borrow(), vec![("omp", Some(ids[1].into()))]);
-    }
-
-    #[gpui::test]
-    fn omp_shortlist_keeps_personal_choices_and_searches_the_full_catalog(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let choice = |id: &str| crate::settings::ModelChoice {
-            provider: "omp".into(),
-            model: Some(id.into()),
-        };
-        cx.update(|cx| {
-            cx.set_global(crate::settings::Preferences {
-                favorite_models: vec![choice("cloud/star")],
-                recent_models: vec![choice("cloud/recent")],
-                ..Default::default()
-            })
-        });
-        let (window, _, _events) = rendered_picker(
-            cx,
-            Kind::Omp,
-            "",
-            &[
-                "cloud/old",
-                "cloud/current",
-                "cloud/recent",
-                "cloud/star",
-                "local-tailnet/qwen:latest",
-                "local-tailnet/nomic-embed-text:latest",
-            ],
-        );
-        window
-            .update(cx, |list, _, cx| {
-                list.current = Some("cloud/current".into());
-                let ids = |list: &ModelList, cx: &gpui::App| {
-                    list.entries(cx)
-                        .into_iter()
-                        .filter_map(|e| e.id)
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(
-                    ids(list, cx),
-                    [
-                        "cloud/recent",
-                        "cloud/current",
-                        "cloud/star",
-                        "local-tailnet/qwen:latest"
-                    ]
-                );
-                list.show_all_omp = true;
-                assert_eq!(ids(list, cx).len(), 6);
-                list.show_all_omp = false;
-                list.search
-                    .update(cx, |input, cx| input.set_text("CLOUD/OLD".into(), cx));
-                assert_eq!(ids(list, cx), ["cloud/old"]);
-            })
-            .unwrap();
-    }
-    /// Debug selectors are `'static`; leaking a few test strings is fine.
-    fn star(ix: usize) -> &'static str {
-        Box::leak(format!("model-star-{ix}").into_boxed_str())
-    }
-    fn click_star(visual: &mut gpui::VisualTestContext, ix: usize) {
-        visual.refresh().unwrap();
-        let bounds = visual
-            .debug_bounds(star(ix))
-            .unwrap_or_else(|| panic!("{} is rendered", star(ix)));
-        visual.simulate_click(bounds.center(), Default::default());
-        visual.refresh().unwrap();
-    }
-    fn favorites(cx: &gpui::App) -> Vec<(String, Option<String>)> {
-        cx.global::<crate::settings::Preferences>()
-            .favorite_models
-            .iter()
-            .map(|choice| (choice.provider.clone(), choice.model.clone()))
-            .collect()
-    }
-
-    #[gpui::test]
-    fn right_click_alias_edits_without_picking(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        cx.update(input::bind);
-        let id = "local-gpu/qwen3:14b";
-        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "/work", &[id]);
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.refresh().unwrap();
-        let star = visual.debug_bounds("model-star-1").unwrap();
-        visual.simulate_event(gpui::MouseDownEvent {
-            position: gpui::point(star.left() - px(80.), star.center().y),
-            button: gpui::MouseButton::Right,
-            modifiers: Default::default(),
-            click_count: 1,
-            first_mouse: false,
-        });
-        visual.run_until_parked();
-        window
-            .update(visual, |list, _, _| assert!(list.alias_editor.is_some()))
-            .unwrap();
-        visual.simulate_input("Worker");
-        visual.simulate_keystrokes("enter");
-        visual.run_until_parked();
-        window
-            .update(visual, |list, _, cx| {
-                assert!(list.alias_editor.is_none());
-                let entries = list.entries(cx);
-                assert_eq!(entries[1].name, "Worker");
-                assert_eq!(entries[1].id.as_deref(), Some(id));
-                assert!(entries[1].matches("worker"));
-                assert!(entries[1].matches("qwen3:14b"));
-            })
-            .unwrap();
-        assert!(picks.borrow().is_empty());
-        crate::model_labels::install(&Default::default());
-    }
-
-    #[test]
-    fn favorite_star_names_say_what_the_click_does() {
-        assert_eq!(favorite_label(false, "Fast"), "Add Fast to favorites");
-        assert_eq!(favorite_label(true, "Fast"), "Remove Fast from favorites");
-    }
-
-    #[gpui::test]
-    fn star_toggles_a_favorite_without_picking_the_row(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        let (window, picks, _events) =
-            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        // Default (0) and the catalog's model (1) both get a star.
-        visual.refresh().unwrap();
-        assert!(visual.debug_bounds("model-star-0").is_some());
-        click_star(visual, 1);
-        visual.update(|_, cx| {
-            assert_eq!(
-                favorites(cx),
-                vec![("codex".into(), Some("example-model".into()))]
-            )
-        });
-        assert!(picks.borrow().is_empty(), "the star never picks the row");
-        window
-            .update(visual, |list, _, cx| {
-                assert_eq!(list.current, None);
-                assert!(list.favorite(Kind::Codex, Some("example-model"), cx));
-                assert!(
-                    !cx.global::<crate::settings::Preferences>()
-                        .recent_models
-                        .iter()
-                        .any(|c| c.model.is_some())
-                );
-                // The Favorites tab now lists it.
-                list.tab = ModelTab::Favorites;
-                let entries = list.entries(cx);
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].id.as_deref(), Some("example-model"));
-                assert_eq!(entries[0].kind, Kind::Codex);
-                cx.notify();
-            })
-            .unwrap();
-        // Un-starring from the Favorites tab removes it again.
-        click_star(visual, 0);
-        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
-        assert!(picks.borrow().is_empty());
-        window
-            .update(visual, |list, _, cx| assert!(list.entries(cx).is_empty()))
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        let (window, picks, _events) =
-            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.refresh().unwrap();
-        // The option sits left of its star, so aim at the row's left edge.
-        let star = visual.debug_bounds("model-star-1").unwrap();
-        visual.simulate_click(
-            gpui::point(star.left() - gpui::px(80.), star.center().y),
-            Default::default(),
-        );
-        assert_eq!(
-            *picks.borrow(),
-            vec![("codex", Some("example-model".to_owned()))]
-        );
-        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
-    }
-
-    #[gpui::test]
-    fn every_favorite_row_has_a_star(cx: &mut gpui::TestAppContext) {
-        let prefs = crate::settings::Preferences {
-            favorite_models: vec![
-                crate::settings::ModelChoice {
-                    provider: "codex".into(),
-                    model: Some("example-model".into()),
-                },
-                crate::settings::ModelChoice {
-                    provider: "claude".into(),
-                    model: None,
-                },
-            ],
-            ..Default::default()
-        };
-        cx.update(|cx| cx.set_global(prefs));
-        let (window, _picks, _events) = rendered_picker(cx, Kind::Codex, "/work", &[]);
-        window
-            .update(cx, |list, _, cx| {
-                list.tab = ModelTab::Favorites;
-                assert_eq!(list.entries(cx).len(), 2);
-                cx.notify();
-            })
-            .unwrap();
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.refresh().unwrap();
-        assert!(visual.debug_bounds(star(0)).is_some());
-        assert!(visual.debug_bounds(star(1)).is_some());
-        assert!(visual.debug_bounds(star(2)).is_none());
-    }
-
-    #[gpui::test]
-    fn remote_prefixed_model_is_favorited_and_picked_by_its_full_id(cx: &mut gpui::TestAppContext) {
-        const REMOTE: &str = "hermes:example-vendor:example-model";
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        let (window, picks, _events) =
-            rendered_picker(cx, Kind::Hermes, "remote://env/home/code", &[REMOTE]);
-        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        // Default (0), then the host's model (1).
-        click_star(visual, 1);
-        visual.update(|_, cx| {
-            assert_eq!(favorites(cx), vec![("hermes".into(), Some(REMOTE.into()))])
-        });
-        window
-            .update(visual, |list, _, cx| {
-                list.tab = ModelTab::Favorites;
-                let entries = list.entries(cx);
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].kind, Kind::Hermes);
-                assert_eq!(entries[0].id.as_deref(), Some(REMOTE));
-                assert!(entries[0].enabled);
-                list.pick(0, cx);
-                cx.notify();
-            })
-            .unwrap();
-        assert_eq!(*picks.borrow(), vec![("hermes", Some(REMOTE.to_owned()))]);
-        // Toggling again from the Favorites row removes it.
-        click_star(visual, 0);
-        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
-        window
-            .update(visual, |list, _, cx| {
-                assert!(list.entries(cx).is_empty());
-                assert!(!list.favorite(Kind::Hermes, Some(REMOTE), cx));
-            })
-            .unwrap();
-    }
-}
-
 fn search_field<T: 'static>(
     label: &'static str,
     placeholder: &'static str,
@@ -476,8 +46,9 @@ fn search_field<T: 'static>(
     cx.new(|cx| input::Input::field(label, placeholder, content(placeholder_alpha), cx))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelTab {
+    Local,
     Favorites,
     Harness(Kind),
 }
@@ -588,6 +159,7 @@ pub(crate) struct ModelList {
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
     quick: bool,
+    local: LocalPicker,
     show_all_omp: bool,
     alias_editor: Option<Editor>,
     tab: ModelTab,
@@ -618,10 +190,13 @@ impl ModelList {
             this.highlighted = this.current_index(cx);
             cx.notify();
         });
+        let prefs = cx.try_global::<crate::settings::Preferences>();
+        let remote_project =
+            monocode_core::remote::parse_remote_path(project).map(|_| project.to_owned());
+        let local_project = remote_project.is_none();
         let mut list = Self {
             provider,
-            remote_project: monocode_core::remote::parse_remote_path(project)
-                .map(|_| project.to_owned()),
+            remote_project,
             remote_providers: None,
             current,
             profiles,
@@ -630,15 +205,26 @@ impl ModelList {
             loading: Vec::new(),
             missing: Vec::new(),
             switch_allowed: true,
-            hidden: Vec::new(),
+            hidden: if local_project {
+                prefs.map(|p| p.hidden_for(project)).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            local: LocalPicker {
+                servers: None,
+                preferred: prefs
+                    .and_then(|p| p.local_model_runner.as_deref())
+                    .and_then(Kind::parse),
+            },
             quick: false,
             show_all_omp: false,
             alias_editor: None,
-            tab: cx
-                .try_global::<crate::settings::Preferences>()
+            tab: prefs
                 .and_then(|prefs| prefs.model_picker_tab.as_deref())
                 .map(|tab| {
-                    if tab == "favorites" {
+                    if tab == "local" && local_project {
+                        ModelTab::Local
+                    } else if tab == "favorites" {
                         ModelTab::Favorites
                     } else {
                         ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
@@ -649,15 +235,28 @@ impl ModelList {
             search,
             _changed: changed,
         };
+        let mut should_discover = true;
+        let mut silent_refresh = false;
+        if let Some(project) = list.remote_project.clone()
+            && let Some((catalog, stale)) =
+                monocode_core::catalog::cached_full_remote_catalog(&project)
+        {
+            let has_errors = !catalog.errors.is_empty();
+            list.apply_remote_catalog(catalog);
+            should_discover = false;
+            silent_refresh = stale || has_errors;
+        }
         list.highlighted = list.current_index(cx);
         list.probe_installed(cx);
-        list.discover(
+        if should_discover {
             match list.tab {
-                ModelTab::Harness(kind) => kind,
-                ModelTab::Favorites => provider,
-            },
-            cx,
-        );
+                ModelTab::Harness(kind) => list.discover(kind, cx),
+                ModelTab::Favorites => list.discover(provider, cx),
+                ModelTab::Local => {} // Wait for installation and server discovery.
+            }
+        } else if silent_refresh {
+            list.refresh_remote_catalog_silent(cx);
+        }
         list
     }
     pub(crate) fn hide_providers(mut self, hidden: Vec<String>) -> Self {
@@ -739,18 +338,29 @@ impl ModelList {
             return;
         }
         let work = cx.background_executor().spawn(async move {
-            Kind::ALL
+            let missing = Kind::ALL
                 .into_iter()
                 .filter(|kind| monocode_core::provider::resolve(*kind).is_none())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (
+                missing,
+                LocalPicker::servers(&monocode_core::local_models::load()),
+            )
         });
         cx.spawn(async move |this, cx| {
-            let missing = work.await;
+            let (missing, servers) = work.await;
             let _ = this.update(cx, |this, cx| {
                 for kind in missing {
                     if !this.missing.contains(&kind) {
                         this.missing.push(kind);
                     }
+                }
+                this.local.servers = servers;
+                if this.tab == ModelTab::Local {
+                    if this.local_tab().is_none() {
+                        this.tab = ModelTab::Harness(this.provider);
+                    }
+                    this.load_selected_catalog(cx);
                 }
                 if let ModelTab::Harness(selected) = this.tab
                     && selected != this.provider
@@ -763,6 +373,63 @@ impl ModelList {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+    fn apply_remote_catalog(&mut self, catalog: monocode_core::catalog::RemoteCatalog) {
+        self.missing = Kind::ALL
+            .into_iter()
+            .filter(|kind| !catalog.providers.contains(kind))
+            .collect();
+        self.remote_providers = Some(catalog.providers);
+        self.catalogs = catalog.models.into_iter().collect();
+        self.errors = catalog.errors.into_iter().collect();
+        if let ModelTab::Harness(selected) = self.tab
+            && self.missing.contains(&selected)
+            && selected != self.provider
+        {
+            self.tab = ModelTab::Harness(self.provider);
+        }
+    }
+    fn refresh_remote_catalog_silent(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let Some(project) = self.remote_project.clone() else {
+            return;
+        };
+        let work = cx
+            .background_executor()
+            .spawn(async move { catalog::remote_catalog(&project) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(catalog) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    let query_empty = this.query(cx).is_empty();
+                    let prev_selected = (!query_empty)
+                        .then(|| {
+                            this.entries(cx)
+                                .get(this.highlighted)
+                                .map(|entry| (entry.kind, entry.id.clone()))
+                        })
+                        .flatten();
+                    this.apply_remote_catalog(catalog);
+                    if query_empty {
+                        this.highlighted = this.current_index(cx);
+                    } else {
+                        let entries = this.entries(cx);
+                        this.highlighted = prev_selected
+                            .and_then(|(kind, id)| {
+                                entries
+                                    .iter()
+                                    .position(|entry| entry.kind == kind && entry.id == id)
+                            })
+                            .unwrap_or_else(|| {
+                                this.highlighted.min(entries.len().saturating_sub(1))
+                            });
+                    }
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -780,21 +447,7 @@ impl ModelList {
                 let _ = this.update(cx, |this, cx| {
                     this.loading.clear();
                     match result {
-                        Ok(catalog) => {
-                            this.missing = Kind::ALL
-                                .into_iter()
-                                .filter(|kind| !catalog.providers.contains(kind))
-                                .collect();
-                            this.remote_providers = Some(catalog.providers);
-                            this.catalogs = catalog.models.into_iter().collect();
-                            this.errors = catalog.errors.into_iter().collect();
-                            if let ModelTab::Harness(selected) = this.tab
-                                && this.missing.contains(&selected)
-                                && selected != this.provider
-                            {
-                                this.tab = ModelTab::Harness(this.provider);
-                            }
-                        }
+                        Ok(catalog) => this.apply_remote_catalog(catalog),
                         Err(error) => {
                             this.errors = Kind::ALL
                                 .into_iter()
@@ -836,6 +489,9 @@ impl ModelList {
                 if missing {
                     this.missing.push(kind);
                 }
+                if missing && this.tab == ModelTab::Local {
+                    this.load_selected_catalog(cx);
+                }
                 if this.query(cx).is_empty() {
                     this.highlighted = this.current_index(cx);
                 }
@@ -851,6 +507,9 @@ impl ModelList {
         self.search.read(cx).content.to_lowercase()
     }
     fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
+        if self.tab == ModelTab::Local {
+            return self.local_entries(&self.query(cx));
+        }
         let ModelTab::Harness(kind) = self.tab else {
             let query = self.query(cx);
             return cx
@@ -1015,6 +674,7 @@ impl ModelList {
             cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
                 prefs.model_picker_tab = Some(
                     match tab {
+                        ModelTab::Local => "local",
                         ModelTab::Favorites => "favorites",
                         ModelTab::Harness(kind) => kind.id(),
                     }
@@ -1022,12 +682,7 @@ impl ModelList {
                 );
             });
         }
-        if let ModelTab::Harness(kind) = tab
-            && !self.catalogs.iter().any(|(k, _)| *k == kind)
-            && !self.errors.iter().any(|(k, _)| *k == kind)
-        {
-            self.discover(kind, cx);
-        }
+        self.load_selected_catalog(cx);
         self.search.update(cx, |search, cx| {
             search.take(cx);
         });
@@ -1054,6 +709,7 @@ impl ModelList {
     fn tab(&self, tab: ModelTab, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.tab == tab;
         let (id, label): (&'static str, SharedString) = match tab {
+            ModelTab::Local => ("model-tab-local", "Local models".into()),
             ModelTab::Favorites => ("model-tab-favorites", "Favorites".into()),
             ModelTab::Harness(kind) => (
                 if kind == Kind::Claude {
@@ -1068,6 +724,10 @@ impl ModelList {
         };
         div()
             .id(id)
+            .when(tab == ModelTab::Local, |d| {
+                d.debug_selector(|| "local-model-tab".into())
+                    .tooltip(|_, cx| cx.new(|_| ModelTooltip("Local models".into())).into())
+            })
             .role(Role::Tab)
             .aria_label(label)
             .aria_selected(selected)
@@ -1082,6 +742,9 @@ impl ModelList {
             .when(selected, |d| d.bg(content(0.12)))
             .when(!selected, |d| d.hover(|s| s.bg(content(0.08))))
             .child(match tab {
+                ModelTab::Local => icon("terminal", 16.)
+                    .text_color(content(1.))
+                    .into_any_element(),
                 ModelTab::Favorites => icon(if selected { "star-filled" } else { "star" }, 16.)
                     .text_color(content(if selected { 1. } else { 0.45 }))
                     .group_hover(id, |s| s.text_color(content(1.)))
@@ -1153,10 +816,7 @@ impl Render for ModelList {
             return self.render_quick(cx);
         }
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
-            _ => None,
-        };
+        let kind = self.tab_runner();
         let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
         let error = kind.and_then(|kind| {
             self.errors
@@ -1165,6 +825,7 @@ impl Render for ModelList {
                 .map(|(_, error)| error.clone())
         });
         let empty = match (self.tab, self.query(cx).is_empty()) {
+            (ModelTab::Local, empty_query) if entries.is_empty() => self.local_empty(!empty_query),
             (ModelTab::Favorites, true) if entries.is_empty() => Some("No favorite models"),
             _ if entries.is_empty() => Some("No matching models"),
             _ => None,
@@ -1309,6 +970,7 @@ impl Render for ModelList {
                     .border_r_1()
                     .border_color(content(0.07))
                     .child(self.tab(ModelTab::Favorites, cx))
+                    .children(self.local_tab().map(|tab| self.tab(tab, cx)))
                     .children(
                         Kind::ALL
                             .into_iter()
@@ -1350,6 +1012,7 @@ impl Render for ModelList {
                             .child(div().flex_1().min_w_0().child(self.search.clone()))
                             .children(self.omp_toggle(cx)),
                     )
+                    .children(self.local_controls(cx))
                     .child(
                         div()
                             .id("model-list")
@@ -1414,24 +1077,33 @@ impl Render for ModelList {
 impl ModelList {
     fn render_quick(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
-            _ => None,
-        };
+        let kind = self.tab_runner();
         let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
         let query = !self.query(cx).is_empty();
-        let empty = entries.is_empty().then(|| {
-            if query {
-                "No matching models"
-            } else if kind.is_none() {
-                "No favorite models"
+        let empty = if self.tab == ModelTab::Local {
+            if !entries.is_empty() {
+                None
             } else if loading {
-                "Loading models…"
+                Some("Loading models…")
+            } else if kind.is_some_and(|k| self.errors.iter().any(|(agent, _)| *agent == k)) {
+                Some("Model discovery failed. Reopen the picker to retry.")
             } else {
-                "No models"
+                self.local_empty(query)
             }
-        });
-        let favorites = kind.is_none();
+        } else {
+            entries.is_empty().then(|| {
+                if query {
+                    "No matching models"
+                } else if kind.is_none() {
+                    "No favorite models"
+                } else if loading {
+                    "Loading models…"
+                } else {
+                    "No models"
+                }
+            })
+        };
+        let favorites = self.tab == ModelTab::Favorites;
         let rows: Vec<AnyElement> = entries
             .into_iter()
             .enumerate()
@@ -1518,6 +1190,7 @@ impl ModelList {
             })
             .collect();
         let tabs: Vec<ModelTab> = std::iter::once(ModelTab::Favorites)
+            .chain(self.local_tab())
             .chain(
                 Kind::ALL
                     .into_iter()
@@ -1564,15 +1237,23 @@ impl ModelList {
                     .children(tabs.into_iter().map(|tab| {
                         let selected = self.tab == tab;
                         let id: SharedString = match tab {
+                            ModelTab::Local => "quick-tab-local".into(),
                             ModelTab::Favorites => "quick-tab-favorites".into(),
                             ModelTab::Harness(kind) => format!("quick-tab-{}", kind.id()).into(),
                         };
                         let label = match tab {
+                            ModelTab::Local => "Local models",
                             ModelTab::Favorites => "Favorites",
                             ModelTab::Harness(kind) => kind.label(),
                         };
                         div()
                             .id(id.clone())
+                            .when(tab == ModelTab::Local, |d| {
+                                d.debug_selector(|| "local-model-tab".into())
+                                    .tooltip(|_, cx| {
+                                        cx.new(|_| ModelTooltip("Local models".into())).into()
+                                    })
+                            })
                             .role(Role::Tab)
                             .aria_label(label)
                             .aria_selected(selected)
@@ -1590,6 +1271,9 @@ impl ModelList {
                                 d.opacity(0.4).hover(|s| s.opacity(1.).bg(content(0.06)))
                             })
                             .child(match tab {
+                                ModelTab::Local => icon("terminal", 16.)
+                                    .text_color(content(1.))
+                                    .into_any_element(),
                                 ModelTab::Favorites => {
                                     icon(if selected { "star-filled" } else { "star" }, 16.)
                                         .text_color(content(1.))
@@ -1620,12 +1304,17 @@ impl ModelList {
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .children(self.omp_toggle(cx)),
             )
+            .children(self.local_controls(cx))
             .child(
                 div()
                     .id("quick-model-list")
                     .role(Role::ListBox)
                     .aria_label("Models")
-                    .h(px(240.))
+                    .h(px(if self.tab == ModelTab::Local {
+                        206.
+                    } else {
+                        240.
+                    }))
                     .flex_shrink_0()
                     .overflow_y_scroll()
                     .p_2()
@@ -2196,5 +1885,437 @@ impl Render for ProjectPicker {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod model_label_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn remote_model_availability_comes_from_the_host(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let list = cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Codex,
+                    None,
+                    "remote://env/home/code",
+                    Default::default(),
+                    cx,
+                )
+                .hide_providers(vec!["claude".into()])
+            });
+            list.update(cx, |list, cx| {
+                list.remote_providers = Some(vec![Kind::Claude]);
+                list.missing = vec![Kind::Codex];
+                list.tab = ModelTab::Harness(Kind::Claude);
+                assert!(list.hidden.is_empty());
+                assert!(list.enabled(Kind::Claude));
+                assert!(!list.enabled(Kind::Codex));
+                assert!(!list.enabled(Kind::Cursor));
+                // Until its host catalog arrives, no local Claude aliases
+                // are advertised as available remote models.
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id, None);
+            });
+        });
+    }
+
+    #[test]
+    fn account_metadata_never_becomes_a_model_label() {
+        for id in [
+            "account-de37caea9106642f26b59835a2e9aa4f",
+            "fixture-account-de37caea-9106-642f-26b5-9835a2e9aa4f",
+        ] {
+            let label = format!("{id} model");
+            assert_eq!(model_name(Kind::Codex, Some(id)).as_ref(), "Codex");
+            assert_eq!(
+                model_display_name(Kind::Codex, id, &label).as_ref(),
+                "Codex"
+            );
+            assert_eq!(
+                model_display_name(Kind::Codex, "gpt-6.1-sol", &label).as_ref(),
+                "GPT-6.1 Sol"
+            );
+        }
+        assert_eq!(
+            model_display_name(Kind::Codex, "custom-model", "My custom model").as_ref(),
+            "My custom model"
+        );
+        assert_eq!(
+            model_name(Kind::Codex, Some("custom-model")).as_ref(),
+            "custom-model"
+        );
+    }
+
+    #[gpui::test]
+    fn remembered_favorites_and_recents_keep_provider_identity_and_busy_rules(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let prefs = crate::settings::Preferences {
+                model_picker_tab: Some("favorites".into()),
+                favorite_models: vec![
+                    crate::settings::ModelChoice {
+                        provider: "codex".into(),
+                        model: Some("gpt-saved".into()),
+                    },
+                    crate::settings::ModelChoice {
+                        provider: "claude".into(),
+                        model: Some("opus".into()),
+                    },
+                ],
+                recent_models: vec![crate::settings::ModelChoice {
+                    provider: "codex".into(),
+                    model: Some("gpt-recent".into()),
+                }],
+                ..Default::default()
+            };
+            cx.set_global(prefs);
+            let list = cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Codex,
+                    Some("gpt-saved".into()),
+                    "/work",
+                    Default::default(),
+                    cx,
+                )
+                .allow_provider_switch(false)
+            });
+            let favorites = list.read(cx).entries(cx);
+            assert_eq!(favorites.len(), 2);
+            assert_eq!(favorites[0].kind, Kind::Codex);
+            assert!(favorites[0].enabled);
+            assert_eq!(favorites[1].kind, Kind::Claude);
+            assert!(!favorites[1].enabled);
+            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Codex));
+            let rows = list.read(cx).entries(cx);
+            assert_eq!(rows[1].id.as_deref(), Some("gpt-recent"));
+            assert_eq!(rows[2].id.as_deref(), Some("gpt-saved"));
+            assert_eq!(list.read(cx).current_index(cx), 2);
+        });
+    }
+
+    pub(super) type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
+
+    /// A rendered picker over `project`, with `models` as `kind`'s live catalog.
+    pub(super) fn rendered_picker(
+        cx: &mut gpui::TestAppContext,
+        kind: Kind,
+        project: &str,
+        models: &[&str],
+    ) -> (gpui::WindowHandle<ModelList>, Picks, Subscription) {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| ModelList::new_for(kind, None, project, Default::default(), cx))
+            })
+            .unwrap()
+        });
+        let picks = Picks::default();
+        let output = picks.clone();
+        let events = window
+            .update(cx, |list, _, cx| {
+                list.catalogs = vec![(
+                    kind,
+                    models
+                        .iter()
+                        .map(|id| Model {
+                            id: (*id).into(),
+                            name: (*id).into(),
+                            alias_target: None,
+                            efforts: Vec::new(),
+                            default_effort: None,
+                            fast: false,
+                            thinking: false,
+                            default: false,
+                            tiers: Vec::new(),
+                            controls: Vec::new(),
+                        })
+                        .collect(),
+                )];
+                list.remote_providers = list.remote_project.is_some().then(|| vec![kind]);
+                cx.notify();
+                cx.subscribe(&cx.entity(), move |_, _, picked: &ModelPicked, _| {
+                    output.borrow_mut().push((picked.0.id(), picked.1.clone()))
+                })
+            })
+            .unwrap();
+        (window, picks, events)
+    }
+    #[gpui::test]
+    fn local_labels_search_and_pick_the_original_server(cx: &mut gpui::TestAppContext) {
+        let ids = [
+            "local-office-tail123-ts-net/qwen3:14b",
+            "local-home-tail123-ts-net/qwen3:14b",
+        ];
+        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "", &ids);
+        window
+            .update(cx, |list, _, cx| {
+                let rows = list.entries(cx);
+                assert_eq!(rows[1].name, "Qwen 3 14B");
+                assert_eq!(rows[1].name, rows[2].name);
+                assert!(rows[1].matches("qwen 3"));
+                assert!(rows[1].matches("qwen3:14b"));
+                assert_eq!(source(Kind::Omp, ids[0]).as_deref(), Some("office"));
+                assert_eq!(source(Kind::Omp, ids[1]).as_deref(), Some("home"));
+                list.search.update(cx, |input, cx| {
+                    input.set_text("home.tail123.ts.net".into(), cx)
+                });
+                assert_eq!(list.entries(cx).len(), 1);
+                list.pick(0, cx);
+            })
+            .unwrap();
+        assert_eq!(*picks.borrow(), vec![("omp", Some(ids[1].into()))]);
+    }
+
+    #[gpui::test]
+    fn omp_shortlist_keeps_personal_choices_and_searches_the_full_catalog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let choice = |id: &str| crate::settings::ModelChoice {
+            provider: "omp".into(),
+            model: Some(id.into()),
+        };
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![choice("cloud/star")],
+                recent_models: vec![choice("cloud/recent")],
+                ..Default::default()
+            })
+        });
+        let (window, _, _events) = rendered_picker(
+            cx,
+            Kind::Omp,
+            "",
+            &[
+                "cloud/old",
+                "cloud/current",
+                "cloud/recent",
+                "cloud/star",
+                "local-tailnet/qwen:latest",
+                "local-tailnet/nomic-embed-text:latest",
+            ],
+        );
+        window
+            .update(cx, |list, _, cx| {
+                list.current = Some("cloud/current".into());
+                let ids = |list: &ModelList, cx: &gpui::App| {
+                    list.entries(cx)
+                        .into_iter()
+                        .filter_map(|e| e.id)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    ids(list, cx),
+                    [
+                        "cloud/recent",
+                        "cloud/current",
+                        "cloud/star",
+                        "local-tailnet/qwen:latest"
+                    ]
+                );
+                list.show_all_omp = true;
+                assert_eq!(ids(list, cx).len(), 6);
+                list.show_all_omp = false;
+                list.search
+                    .update(cx, |input, cx| input.set_text("CLOUD/OLD".into(), cx));
+                assert_eq!(ids(list, cx), ["cloud/old"]);
+            })
+            .unwrap();
+    }
+    /// Debug selectors are `'static`; leaking a few test strings is fine.
+    fn star(ix: usize) -> &'static str {
+        Box::leak(format!("model-star-{ix}").into_boxed_str())
+    }
+    fn click_star(visual: &mut gpui::VisualTestContext, ix: usize) {
+        visual.refresh().unwrap();
+        let bounds = visual
+            .debug_bounds(star(ix))
+            .unwrap_or_else(|| panic!("{} is rendered", star(ix)));
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.refresh().unwrap();
+    }
+    fn favorites(cx: &gpui::App) -> Vec<(String, Option<String>)> {
+        cx.global::<crate::settings::Preferences>()
+            .favorite_models
+            .iter()
+            .map(|choice| (choice.provider.clone(), choice.model.clone()))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn right_click_alias_edits_without_picking(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        cx.update(input::bind);
+        let id = "local-gpu/qwen3:14b";
+        let (window, picks, _events) = rendered_picker(cx, Kind::Omp, "/work", &[id]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let star = visual.debug_bounds("model-star-1").unwrap();
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: gpui::point(star.left() - px(80.), star.center().y),
+            button: gpui::MouseButton::Right,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        visual.run_until_parked();
+        window
+            .update(visual, |list, _, _| assert!(list.alias_editor.is_some()))
+            .unwrap();
+        visual.simulate_input("Worker");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |list, _, cx| {
+                assert!(list.alias_editor.is_none());
+                let entries = list.entries(cx);
+                assert_eq!(entries[1].name, "Worker");
+                assert_eq!(entries[1].id.as_deref(), Some(id));
+                assert!(entries[1].matches("worker"));
+                assert!(entries[1].matches("qwen3:14b"));
+            })
+            .unwrap();
+        assert!(picks.borrow().is_empty());
+        crate::model_labels::install(&Default::default());
+    }
+
+    #[test]
+    fn favorite_star_names_say_what_the_click_does() {
+        assert_eq!(favorite_label(false, "Fast"), "Add Fast to favorites");
+        assert_eq!(favorite_label(true, "Fast"), "Remove Fast from favorites");
+    }
+
+    #[gpui::test]
+    fn star_toggles_a_favorite_without_picking_the_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // Default (0) and the catalog's model (1) both get a star.
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("model-star-0").is_some());
+        click_star(visual, 1);
+        visual.update(|_, cx| {
+            assert_eq!(
+                favorites(cx),
+                vec![("codex".into(), Some("example-model".into()))]
+            )
+        });
+        assert!(picks.borrow().is_empty(), "the star never picks the row");
+        window
+            .update(visual, |list, _, cx| {
+                assert_eq!(list.current, None);
+                assert!(list.favorite(Kind::Codex, Some("example-model"), cx));
+                assert!(
+                    !cx.global::<crate::settings::Preferences>()
+                        .recent_models
+                        .iter()
+                        .any(|c| c.model.is_some())
+                );
+                // The Favorites tab now lists it.
+                list.tab = ModelTab::Favorites;
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].id.as_deref(), Some("example-model"));
+                assert_eq!(entries[0].kind, Kind::Codex);
+                cx.notify();
+            })
+            .unwrap();
+        // Un-starring from the Favorites tab removes it again.
+        click_star(visual, 0);
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+        assert!(picks.borrow().is_empty());
+        window
+            .update(visual, |list, _, cx| assert!(list.entries(cx).is_empty()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // The option sits left of its star, so aim at the row's left edge.
+        let star = visual.debug_bounds("model-star-1").unwrap();
+        visual.simulate_click(
+            gpui::point(star.left() - gpui::px(80.), star.center().y),
+            Default::default(),
+        );
+        assert_eq!(
+            *picks.borrow(),
+            vec![("codex", Some("example-model".to_owned()))]
+        );
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+    }
+
+    #[gpui::test]
+    fn every_favorite_row_has_a_star(cx: &mut gpui::TestAppContext) {
+        let prefs = crate::settings::Preferences {
+            favorite_models: vec![
+                crate::settings::ModelChoice {
+                    provider: "codex".into(),
+                    model: Some("example-model".into()),
+                },
+                crate::settings::ModelChoice {
+                    provider: "claude".into(),
+                    model: None,
+                },
+            ],
+            ..Default::default()
+        };
+        cx.update(|cx| cx.set_global(prefs));
+        let (window, _picks, _events) = rendered_picker(cx, Kind::Codex, "/work", &[]);
+        window
+            .update(cx, |list, _, cx| {
+                list.tab = ModelTab::Favorites;
+                assert_eq!(list.entries(cx).len(), 2);
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds(star(0)).is_some());
+        assert!(visual.debug_bounds(star(1)).is_some());
+        assert!(visual.debug_bounds(star(2)).is_none());
+    }
+
+    #[gpui::test]
+    fn remote_prefixed_model_is_favorited_and_picked_by_its_full_id(cx: &mut gpui::TestAppContext) {
+        const REMOTE: &str = "hermes:example-vendor:example-model";
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Hermes, "remote://env/home/code", &[REMOTE]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // Default (0), then the host's model (1).
+        click_star(visual, 1);
+        visual.update(|_, cx| {
+            assert_eq!(favorites(cx), vec![("hermes".into(), Some(REMOTE.into()))])
+        });
+        window
+            .update(visual, |list, _, cx| {
+                list.tab = ModelTab::Favorites;
+                let entries = list.entries(cx);
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].kind, Kind::Hermes);
+                assert_eq!(entries[0].id.as_deref(), Some(REMOTE));
+                assert!(entries[0].enabled);
+                list.pick(0, cx);
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(*picks.borrow(), vec![("hermes", Some(REMOTE.to_owned()))]);
+        // Toggling again from the Favorites row removes it.
+        click_star(visual, 0);
+        visual.update(|_, cx| assert!(favorites(cx).is_empty()));
+        window
+            .update(visual, |list, _, cx| {
+                assert!(list.entries(cx).is_empty());
+                assert!(!list.favorite(Kind::Hermes, Some(REMOTE), cx));
+            })
+            .unwrap();
     }
 }

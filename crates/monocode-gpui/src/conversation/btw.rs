@@ -1258,6 +1258,7 @@ impl Btw {
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .children(tabs),
             )
             .child(
