@@ -76,6 +76,20 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.fold_finished_work = on),
                 )],
             ),
+            self.row(
+                Some("tool-output"),
+                false,
+                "Tool output",
+                Some("Show live output while commands run, and let any tool call expand to show its input and result.".into()),
+                vec![self.segmented(
+                    "tool-output",
+                    "Tool output",
+                    &p.tool_output,
+                    &[("off", "Errors only"), ("expand", "On click"), ("live", "Live")],
+                    cx,
+                    |this, v, cx| this.update(cx, |p| p.tool_output = v.into()),
+                )],
+            ),
         ];
         let composer = vec![
             self.row(

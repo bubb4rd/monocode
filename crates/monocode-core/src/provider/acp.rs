@@ -1156,7 +1156,12 @@ impl Protocol {
                 }
                 // ACP titles are often prose; retain semantic kind/locations
                 // separately, so actual provider arguments stay unchanged.
-                if let Some(input) = tool.get("rawInput").or_else(|| tool.get("raw_input")) {
+                if let Some(input) = tool
+                    .get("rawInput")
+                    .or_else(|| tool.get("raw_input"))
+                    .or_else(|| update.get("rawInput"))
+                    .or_else(|| update.get("raw_input"))
+                {
                     call.input = input
                         .as_str()
                         .map(str::to_owned)
@@ -1174,17 +1179,54 @@ impl Protocol {
                 }
                 presentation["cwd"] = json!(self.request.cwd);
                 call.display = Some(presentation);
-                let output = content_text(&tool["content"]);
                 if kind == "tool_call_content_chunk" {
-                    call.append_output(&output);
-                } else if !output.is_empty() {
-                    call.output = output;
-                }
-                if let Some(raw) = tool.get("rawOutput").filter(|_| call.output.is_empty()) {
-                    call.output = content_text(raw);
+                    let chunk = [
+                        tool.get("content"),
+                        update.get("content"),
+                        tool.get("delta"),
+                        update.get("delta"),
+                        tool.get("text"),
+                        update.get("text"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(tool_output_text)
+                    .find(|text| !text.is_empty())
+                    .unwrap_or_default();
+                    if !chunk.is_empty() {
+                        call.append_output(&chunk);
+                    }
+                } else {
+                    let output = [tool.get("content"), update.get("content")]
+                        .into_iter()
+                        .flatten()
+                        .map(tool_output_text)
+                        .find(|text| !text.is_empty())
+                        .unwrap_or_default();
+                    if !output.is_empty() {
+                        call.output = output;
+                    }
+                    if call.output.is_empty() {
+                        if let Some(raw_output) = [
+                            tool.get("rawOutput"),
+                            tool.get("raw_output"),
+                            update.get("rawOutput"),
+                            update.get("raw_output"),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(tool_output_text)
+                        .find(|text| !text.is_empty())
+                        {
+                            call.output = raw_output;
+                        }
+                    }
                 }
                 call.bound_output();
-                match tool["status"].as_str() {
+                match tool["status"]
+                    .as_str()
+                    .or_else(|| update["status"].as_str())
+                {
                     Some("completed") => call.state = ToolState::Completed,
                     Some("failed") => call.state = ToolState::Failed,
                     Some("cancelled" | "canceled" | "aborted") => call.state = ToolState::Cancelled,
@@ -1644,6 +1686,85 @@ pub(super) fn content_text(value: &Value) -> String {
     } else {
         serde_json::to_string_pretty(value).unwrap_or_default()
     }
+}
+
+/// Extract human-readable tool output from ACP `content` or `rawOutput` payloads,
+/// unwrapping common stdout/stderr/output/diff wrappers before falling back to JSON.
+fn tool_output_text(value: &Value) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    if let Some(s) = value.as_str() {
+        return s.into();
+    }
+    if let Some(values) = value.as_array() {
+        return values
+            .iter()
+            .map(tool_output_text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if value["type"] == "diff" {
+        let path = value["path"].as_str().unwrap_or("");
+        let old = value["oldText"]
+            .as_str()
+            .or_else(|| value["old_text"].as_str());
+        let new = value["newText"]
+            .as_str()
+            .or_else(|| value["new_text"].as_str());
+        if let (Some(old), Some(new)) = (old, new) {
+            let mut out = String::new();
+            if !path.is_empty() {
+                out.push_str(path);
+                out.push('\n');
+            }
+            for line in old.lines() {
+                out.push_str("- ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            for line in new.lines() {
+                out.push_str("+ ");
+                out.push_str(line);
+                out.push('\n');
+            }
+            return out.trim_end_matches('\n').to_owned();
+        }
+        return content_text(value);
+    }
+    let stdout = value["stdout"].as_str().unwrap_or("");
+    let stderr = value["stderr"].as_str().unwrap_or("");
+    if !stdout.is_empty() || !stderr.is_empty() {
+        let mut combined = String::new();
+        combined.push_str(stdout);
+        if !stderr.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(stderr);
+        }
+        return combined;
+    }
+    if let Some(output) = value["output"].as_str().filter(|s| !s.is_empty()) {
+        return output.into();
+    }
+    if let Some(text) = value["text"].as_str().filter(|s| !s.is_empty()) {
+        return text.into();
+    }
+    if let Some(content) = value.get("content") {
+        let text = tool_output_text(content);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if let Some(result) = value.get("result") {
+        let text = tool_output_text(result);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    content_text(value)
 }
 
 pub(super) fn respond(
@@ -2656,5 +2777,101 @@ mod tests {
             &antigravity_setup("gemini-3.8-flash", "high"),
         );
         assert_eq!(sent, vec![("thinking_level".into(), "medium".into())]);
+    }
+
+    #[test]
+    fn acp_tool_output_extracts_stdout_stderr_chunks_raw_output_and_diffs() {
+        let mut p = protocol(Kind::Antigravity);
+        p.acp.stage = Stage::Prompt;
+        p.acp.session = "s".into();
+
+        // Streaming chunks via delta on outer update + completion with snake_case raw_output.
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCall": { "toolCallId": "cmd-1", "title": "run_command", "kind": "execute" },
+                "rawInput": { "CommandLine": "cargo test" }
+            }),
+            &mut Vec::new(),
+        );
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call_content_chunk",
+                "toolCallId": "cmd-1",
+                "delta": "running 2 tests\n"
+            }),
+            &mut Vec::new(),
+        );
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call_content_chunk",
+                "toolCallId": "cmd-1",
+                "delta": "test result: ok. 2 passed"
+            }),
+            &mut Vec::new(),
+        );
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "cmd-1",
+                "status": "completed"
+            }),
+            &mut Vec::new(),
+        );
+        let cmd = &p.tools["cmd-1"];
+        assert!(cmd.input.contains("cargo test"));
+        assert_eq!(cmd.output, "running 2 tests\ntest result: ok. 2 passed");
+        assert_eq!(cmd.state, ToolState::Completed);
+
+        // Structured stdout/stderr inside snake_case raw_output on completion.
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "cmd-2",
+                "kind": "execute",
+                "title": "Run check"
+            }),
+            &mut Vec::new(),
+        );
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCall": { "toolCallId": "cmd-2" },
+                "status": "completed",
+                "raw_output": { "stdout": "line 1\n", "stderr": "warning: unused", "exitCode": 0 }
+            }),
+            &mut Vec::new(),
+        );
+        assert_eq!(p.tools["cmd-2"].output, "line 1\nwarning: unused");
+        assert_eq!(p.tools["cmd-2"].state, ToolState::Completed);
+
+        // Diff content formats oldText and newText cleanly.
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "edit-1",
+                "kind": "edit",
+                "title": "Edit file"
+            }),
+            &mut Vec::new(),
+        );
+        p.acp_update(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "edit-1",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "path": "src/main.rs",
+                    "oldText": "let x = 1;",
+                    "newText": "let x = 2;"
+                }]
+            }),
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            p.tools["edit-1"].output,
+            "src/main.rs\n- let x = 1;\n+ let x = 2;"
+        );
     }
 }

@@ -300,6 +300,9 @@ impl AgentPanels {
             .and_then(|part| part.open)
             .unwrap_or(default)
     }
+    pub(super) fn part_override(&self, key: &str) -> Option<bool> {
+        self.parts.get(key).and_then(|part| part.open)
+    }
     fn open(&self, key: &str, default: bool) -> bool {
         self.part_open(key, default)
     }
