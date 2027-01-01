@@ -142,6 +142,35 @@ impl Rgb {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn windows_supports_dwm_acrylic() -> bool {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr() as *const u8);
+        if ntdll.is_null() {
+            return false;
+        }
+        let Some(proc) = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr() as *const u8) else {
+            return false;
+        };
+        let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+        let mut info: OsVersionInfoW = std::mem::zeroed();
+        info.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
+        rtl_get_version(&mut info) == 0 && info.dw_build_number >= 22621
+    }
+}
+
 /// Desktop blur goes on after the first UI paint and only in dark mode.
 #[tauri::command]
 pub fn set_window_glass_enabled(
@@ -170,7 +199,16 @@ pub fn set_window_glass_enabled(
     {
         if enabled {
             let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
-            let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build());
+            // `Effect::Acrylic` falls back to `ACCENT_ENABLE_ACRYLICBLURBEHIND`
+            // on Windows 10 (builds < 22621), which stalls DWM during window
+            // dragging. Use `Effect::Blur` (`ACCENT_ENABLE_BLURBEHIND`) there
+            // and keep Acrylic for Windows 11 22H2+ where DWM handles it.
+            let effect = if windows_supports_dwm_acrylic() {
+                Effect::Acrylic
+            } else {
+                Effect::Blur
+            };
+            let _ = window.set_effects(EffectsBuilder::new().effect(effect).build());
         } else {
             let _ = window.set_effects(None);
             let _ = window.set_background_color(Some(background.fill()));

@@ -917,17 +917,27 @@ impl PlatformWindow for WindowsWindow {
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;
 
-        // using Dwm APIs for Mica and MicaAlt backdrops.
-        // others follow the set_window_composition_attribute approach
+        // using Dwm APIs for Mica, MicaAlt, and Windows 11 22H2+ Acrylic backdrops.
+        // Windows 10 falls back to ACCENT_ENABLE_BLURBEHIND (3) instead of
+        // ACCENT_ENABLE_ACRYLICBLURBEHIND (4), which stalls DWM during window drag
+        // on Windows 10 1903+ (builds < 22621).
         match background_appearance {
             WindowBackgroundAppearance::Opaque => {
+                dwm_set_window_composition_attribute(hwnd, 1);
                 set_window_composition_attribute(hwnd, None, 0);
             }
             WindowBackgroundAppearance::Transparent => {
+                dwm_set_window_composition_attribute(hwnd, 1);
                 set_window_composition_attribute(hwnd, None, 2);
             }
             WindowBackgroundAppearance::Blurred => {
-                set_window_composition_attribute(hwnd, Some((0, 0, 0, 0)), 4);
+                if windows_build_number().is_some_and(|build| build >= 22621) {
+                    // DWMSBT_TRANSIENTWINDOW => Acrylic
+                    dwm_set_window_composition_attribute(hwnd, 3);
+                } else {
+                    // ACCENT_ENABLE_BLURBEHIND => smooth blur on Windows 10
+                    set_window_composition_attribute(hwnd, None, 3);
+                }
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
@@ -1601,13 +1611,15 @@ fn retrieve_window_placement(
     Ok(placement)
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
+fn windows_build_number() -> Option<u32> {
     let mut version = unsafe { std::mem::zeroed() };
     let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
+    status.is_ok().then_some(version.dwBuildNumber)
+}
 
-    // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
-    // using SetWindowCompositionAttributeType as a fallback
-    if !status.is_ok() || version.dwBuildNumber < 22621 {
+fn dwm_set_window_composition_attribute(hwnd: HWND, backdrop_type: u32) {
+    // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later.
+    if !windows_build_number().is_some_and(|build| build >= 22621) {
         return;
     }
 
