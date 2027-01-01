@@ -84,14 +84,52 @@ fn byte(source: &str, offset: usize) -> usize {
 fn utf16(source: &str, at: usize) -> usize {
     source[..at].encode_utf16().count()
 }
-fn runtime() -> Result<(Runtime, Context), String> {
-    let runtime = Runtime::new().map_err(|e| e.to_string())?;
-    runtime.set_memory_limit(256 * 1024 * 1024);
-    runtime.set_max_stack_size(4 * 1024 * 1024);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
-    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
-    Ok((runtime, context))
+/// Native stack for each interpreter thread. QuickJS's own stack limit only
+/// helps while it trips before the real stack runs out, and executor threads
+/// are too small for Prettier: the Windows thread pool gives each worker
+/// 1 MiB, which overflows formatting about 20 nested JSX elements. Threads
+/// only reserve this; pages are committed as the stack actually grows.
+const THREAD_STACK: usize = 16 * 1024 * 1024;
+/// QuickJS limits stay well inside THREAD_STACK, so deep input raises a JS
+/// error instead of overflowing the native stack and killing the process.
+/// Prettier takes roughly 60 KiB per JSX level in release builds.
+const STACK_LIMIT: usize = 8 * 1024 * 1024;
+const ANALYSIS_STACK_LIMIT: usize = 2 * 1024 * 1024;
+const _: () = assert!(STACK_LIMIT <= THREAD_STACK / 2 && ANALYSIS_STACK_LIMIT <= STACK_LIMIT);
+
+struct Limits {
+    memory: usize,
+    stack: usize,
+    budget: Duration,
+}
+const LIMITS: Limits = Limits {
+    memory: 256 * 1024 * 1024,
+    stack: STACK_LIMIT,
+    budget: Duration::from_secs(3),
+};
+
+/// Runs `call` in a fresh, bounded interpreter on a thread with a known stack.
+fn eval<F>(limits: Limits, call: F) -> Result<String, String>
+where
+    F: for<'js> FnOnce(rquickjs::Ctx<'js>) -> rquickjs::Result<String> + Send,
+{
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("monocode-quickjs".into())
+            .stack_size(THREAD_STACK)
+            .spawn_scoped(scope, move || {
+                let runtime = Runtime::new().map_err(|e| e.to_string())?;
+                runtime.set_memory_limit(limits.memory);
+                runtime.set_max_stack_size(limits.stack);
+                let deadline = Instant::now() + limits.budget;
+                runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+                let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+                context.with(call).map_err(|e| e.to_string())
+            })
+            .map_err(|e| format!("could not start the QuickJS thread: {e}"))?
+            .join()
+            .map_err(|_| "the QuickJS thread panicked".to_string())?
+    })
 }
 pub(crate) fn complete(
     path: &str,
@@ -99,16 +137,13 @@ pub(crate) fn complete(
     at: usize,
     explicit: bool,
 ) -> Result<Vec<Completion>, String> {
-    let (_runtime, context) = runtime()?;
-    let json = context
-        .with(|ctx| -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
-            let function: Function = ctx.globals().get("monocodeComplete")?;
-            function
-                .call::<_, Promise>((path, source, utf16(source, at), explicit))?
-                .finish()
-        })
-        .map_err(|e| e.to_string())?;
+    let json = eval(LIMITS, |ctx| {
+        ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
+        let function: Function = ctx.globals().get("monocodeComplete")?;
+        function
+            .call::<_, Promise>((path, source, utf16(source, at), explicit))?
+            .finish()
+    })?;
     let mut options: Vec<Completion> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     for option in &mut options {
         option.from = byte(source, option.from);
@@ -125,14 +160,11 @@ pub(crate) fn search(
     word: bool,
     regex: bool,
 ) -> Result<SearchResult, String> {
-    let (_runtime, context) = runtime()?;
-    let json = context
-        .with(|ctx| -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
-            let function: Function = ctx.globals().get("monocodeSearch")?;
-            function.call((source, query, replacement, case, word, regex))
-        })
-        .map_err(|e| e.to_string())?;
+    let json = eval(LIMITS, |ctx| {
+        ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
+        let function: Function = ctx.globals().get("monocodeSearch")?;
+        function.call((source, query, replacement, case, word, regex))
+    })?;
     let mut result: SearchResult = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     // Convert all positions in one pass, including large replace-all results.
     let offsets = byte_offsets(source);
@@ -149,21 +181,18 @@ pub(crate) fn chunk_action(
     selection: Range<usize>,
     stage: bool,
 ) -> Result<Option<String>, String> {
-    let (_runtime, context) = runtime()?;
-    let json = context
-        .with(|ctx| -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
-            let function: Function = ctx.globals().get("monocodeChunkAction")?;
-            function.call((
-                original,
-                current,
-                utf16(current, at),
-                utf16(current, selection.start),
-                utf16(current, selection.end),
-                stage,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
+    let json = eval(LIMITS, |ctx| {
+        ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
+        let function: Function = ctx.globals().get("monocodeChunkAction")?;
+        function.call((
+            original,
+            current,
+            utf16(current, at),
+            utf16(current, selection.start),
+            utf16(current, selection.end),
+            stage,
+        ))
+    })?;
     serde_json::from_str(&json).map_err(|e| e.to_string())
 }
 pub(crate) fn format(path: &str, source: &str, at: usize) -> Result<Option<Formatted>, String> {
@@ -191,20 +220,17 @@ fn transform(
     at: usize,
     bundle: &str,
 ) -> Result<Option<Formatted>, String> {
-    let (_runtime, context) = runtime()?;
-    let json = context
-        .with(|ctx| -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(bundle)?;
-            let function: Function = ctx.globals().get(name)?;
-            if name == "monocodeFormat" || name == "monocodeEmmet" {
-                function
-                    .call::<_, Promise>((path, source, utf16(source, at)))?
-                    .finish()
-            } else {
-                function.call((path, source, utf16(source, at)))
-            }
-        })
-        .map_err(|e| e.to_string())?;
+    let json = eval(LIMITS, |ctx| {
+        ctx.eval::<(), _>(bundle)?;
+        let function: Function = ctx.globals().get(name)?;
+        if name == "monocodeFormat" || name == "monocodeEmmet" {
+            function
+                .call::<_, Promise>((path, source, utf16(source, at)))?
+                .finish()
+        } else {
+            function.call((path, source, utf16(source, at)))
+        }
+    })?;
     let mut result: Option<Formatted> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     if let Some(result) = &mut result {
         result.cursor = byte(&result.formatted, result.cursor);
@@ -356,9 +382,6 @@ pub(crate) fn analyze(
     source: &str,
     original: Option<&str>,
 ) -> Result<Analysis, String> {
-    let runtime = Runtime::new().map_err(|e| e.to_string())?;
-    runtime.set_memory_limit(64 * 1024 * 1024);
-    runtime.set_max_stack_size(2 * 1024 * 1024);
     // A headless worker must finish parsing the whole document. A fixed two
     // seconds interrupts large TSX files (and their diff baseline) before the
     // complete tree can be published. Keep small requests short and all work
@@ -368,19 +391,18 @@ pub(crate) fn analyze(
             .filter(|original| *original != source)
             .map_or(0, str::len),
     );
-    let budget = Duration::from_secs(bytes.div_ceil(64 * 1024).clamp(2, 30) as u64);
-    let deadline = Instant::now() + budget;
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
-    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
-    let json = context
-        .with(|ctx| -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
-            let function: Function = ctx.globals().get("monocodeAnalyze")?;
-            function
-                .call::<_, Promise>((path, source, original))?
-                .finish()
-        })
-        .map_err(|e| e.to_string())?;
+    let limits = Limits {
+        memory: 64 * 1024 * 1024,
+        stack: ANALYSIS_STACK_LIMIT,
+        budget: Duration::from_secs(bytes.div_ceil(64 * 1024).clamp(2, 30) as u64),
+    };
+    let json = eval(limits, |ctx| {
+        ctx.eval::<(), _>(include_str!("../assets/native-editor.js"))?;
+        let function: Function = ctx.globals().get("monocodeAnalyze")?;
+        function
+            .call::<_, Promise>((path, source, original))?
+            .finish()
+    })?;
     let mut analysis: Analysis = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     // CodeMirror offsets are UTF-16, while native selection/IME uses UTF-8.
     let offsets = byte_offsets(source);
@@ -503,6 +525,34 @@ mod parity_tests {
         let result = emmet("a.tsx", ".container>span", 15).unwrap().unwrap();
         assert!(result.formatted.contains("className=\"container\""));
         assert!(result.formatted[result.cursor..].starts_with("</span>"));
+    }
+    /// Executor threads can be far smaller than the interpreter needs (the
+    /// Windows thread pool gives 1 MiB, which crashed format-on-save). A small
+    /// caller stack must still format real JSX, and input deeper than the
+    /// interpreter limit must fail as a value, not overflow the native stack.
+    #[test]
+    fn interpreter_work_survives_a_small_caller_stack() {
+        let nested = |depth: usize| {
+            format!(
+                "export const Page = () => (\n{}x{}\n);\n",
+                "<div>".repeat(depth),
+                "</div>".repeat(depth)
+            )
+        };
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                // Deep enough to overflow 256 KiB, shallow enough for debug
+                // builds, whose QuickJS frames are several times larger.
+                let page = nested(12);
+                let result = format("page.tsx", &page, 0).unwrap().unwrap();
+                assert!(result.formatted.contains("\n    <div>\n"));
+                assert!(analyze("page.tsx", &page, None).is_ok());
+                assert!(format("page.tsx", &nested(2_000), 0).unwrap().is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
     #[test]
     fn completions_snippets_and_folds_use_the_frontend_languages() {
