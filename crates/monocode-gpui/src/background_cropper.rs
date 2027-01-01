@@ -7,7 +7,7 @@ use crate::{
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, CursorStyle, Entity, EventEmitter, FocusHandle,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, SharedString, Subscription,
-    Window, canvas, div, point, prelude::*, px, rgb, size,
+    Window, canvas, div, point, prelude::*, px, size,
 };
 use monocode_core::project_appearance::{Background, Effect, Scope};
 
@@ -653,7 +653,7 @@ impl Render for BackgroundCropper {
                     .border_1()
                     .border_color(content(0.1))
                     .bg(if is_haze {
-                        rgb(0x171717).into()
+                        background_base()
                     } else {
                         content(0.05)
                     })

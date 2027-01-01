@@ -358,7 +358,7 @@ pub fn background_texture(source: RgbaImage, effect: Effect) -> RgbaImage {
     if matches!(effect, Effect::None | Effect::GradientBlur) {
         source
     } else {
-        effect_pixels(&source, effect, true, false, 1.)
+        effect_pixels(&source, effect, true, false, 1., false)
     }
 }
 
@@ -369,9 +369,10 @@ pub fn software_background_texture(
     effect: Effect,
     empty: bool,
     preview: bool,
+    light: bool,
 ) -> RgbaImage {
     if effect == Effect::GradientBlur {
-        effect_pixels(source, effect, empty, preview, 1.)
+        effect_pixels(source, effect, empty, preview, 1., light)
     } else {
         background_texture(source.clone(), effect)
     }
@@ -401,13 +402,13 @@ pub fn render_background_scaled(
         effect,
         Effect::Dither | Effect::Ascii | Effect::Halftone | Effect::Scanlines
     ) {
-        effect_pixels(source, effect, empty, preview, scale)
+        effect_pixels(source, effect, empty, preview, scale, false)
     } else {
         source.clone()
     };
     let covered = cover_image(&textured, width, height);
     let mut output = if effect == Effect::GradientBlur {
-        effect_pixels(&covered, effect, empty, preview, scale)
+        effect_pixels(&covered, effect, empty, preview, scale, false)
     } else {
         covered
     };
@@ -449,6 +450,7 @@ fn effect_pixels(
     empty: bool,
     preview: bool,
     scale: f32,
+    light: bool,
 ) -> RgbaImage {
     let (width, height) = source.dimensions();
     let mut output = source.clone();
@@ -567,7 +569,8 @@ fn effect_pixels(
                     } else {
                         darken
                     };
-                    pixel[c] = (b * (1. - mix) + 23. * mix).round() as u8;
+                    let base = if light { 247. } else { 23. };
+                    pixel[c] = (b * (1. - mix) + base * mix).round() as u8;
                 }
             }
         }
@@ -783,5 +786,22 @@ mod tests {
 
         custom.reset_framing();
         assert!(custom.is_default_framing());
+    }
+
+    #[test]
+    fn software_haze_blends_toward_light_surface_in_light_mode() {
+        let mid_gray = RgbaImage::from_pixel(16, 40, image::Rgba([128, 128, 128, 255]));
+        let dark = software_background_texture(&mid_gray, Effect::GradientBlur, false, false, false);
+        let light = software_background_texture(&mid_gray, Effect::GradientBlur, false, false, true);
+        let dark_bottom = dark.get_pixel(8, 36)[0];
+        let light_bottom = light.get_pixel(8, 36)[0];
+        assert!(
+            dark_bottom < 80,
+            "dark haze should darken toward the dark base, got {dark_bottom}"
+        );
+        assert!(
+            light_bottom > 180,
+            "light haze should lighten toward the light base, got {light_bottom}"
+        );
     }
 }

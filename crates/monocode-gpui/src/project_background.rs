@@ -25,6 +25,8 @@ struct Key {
     empty: bool,
     #[cfg(not(target_os = "macos"))]
     preview: bool,
+    #[cfg(not(target_os = "macos"))]
+    light: bool,
 }
 
 #[derive(Clone)]
@@ -95,6 +97,7 @@ async fn prepare_texture(
             request.key.effect,
             request.key.empty,
             request.key.preview,
+            request.key.light,
         );
         drop(source);
         pixels
@@ -255,12 +258,12 @@ impl ProjectBackground {
                 if !begin {
                     // Other backends have an opaque chat surface. Reveal that
                     // surface with the same view-relative stops while it resizes.
-                    use crate::theme::CHAT;
                     use monocode_core::project_appearance::background_fade;
-                    let _ = (preview, &clip, opacity);
+                    let _ = (preview, opacity);
+                    let surface = fade_surface(clip.is_some());
                     let height = bounds.size.height.as_f32().ceil() as usize;
                     for y in 0..height {
-                        let mut color: gpui::Hsla = gpui::rgb(CHAT).into();
+                        let mut color = surface;
                         color.a =
                             1. - background_fade((y as f32 + 0.5) / height as f32, empty, haze);
                         window.paint_quad(gpui::fill(
@@ -278,6 +281,15 @@ impl ProjectBackground {
         .top_0()
         .left_0()
         .size_full()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fade_surface(inset: bool) -> gpui::Hsla {
+    if inset {
+        crate::theme::inset_pane_fill()
+    } else {
+        crate::theme::pane_fill()
     }
 }
 
@@ -436,6 +448,8 @@ impl Render for ProjectBackground {
             empty: settings.effect != Effect::GradientBlur || self.empty,
             #[cfg(not(target_os = "macos"))]
             preview: settings.effect == Effect::GradientBlur && self.preview,
+            #[cfg(not(target_os = "macos"))]
+            light: settings.effect == Effect::GradientBlur && crate::theme::is_light(),
         };
         if self.key.as_ref() != Some(&key) || self.loading {
             self.prepare(key, window, cx);
@@ -709,6 +723,8 @@ mod tests {
                             empty: true,
                             #[cfg(not(target_os = "macos"))]
                             preview: false,
+                            #[cfg(not(target_os = "macos"))]
+                            light: false,
                         }),
                         image: Some(image.clone()),
                         ..Default::default()
@@ -811,5 +827,32 @@ mod tests {
         let matching = size(DevicePixels(800), DevicePixels(400));
         assert!(!can_pan(viewport.size, matching, 1.));
         assert!(can_pan(viewport.size, matching, 1.25));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn fade_surface_tracks_light_and_dark_themes() {
+        let mut prefs = crate::settings::Preferences::default();
+        prefs.theme = "light".into();
+        crate::theme::configure(&prefs, false);
+        assert!(
+            fade_surface(true).l > 0.9,
+            "light inset fade must blend into a light surface"
+        );
+        assert!(
+            fade_surface(false).l > 0.9,
+            "light classic fade must blend into a light surface"
+        );
+
+        prefs.theme = "dark".into();
+        crate::theme::configure(&prefs, false);
+        assert!(
+            fade_surface(true).l < 0.25,
+            "dark inset fade must blend into a dark surface"
+        );
+        assert!(
+            fade_surface(false).l < 0.25,
+            "dark classic fade must blend into a dark surface"
+        );
     }
 }
